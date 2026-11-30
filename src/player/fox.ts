@@ -580,27 +580,78 @@ export class FoxController {
       this.position.z = nextZ;
     }
 
-    // Resolve lightweight circle colliders (respecting baseY so rooftop props don't block the den chamber below)
+    // Resolve multi-sphere fox hitbox (torso + forward head/snout sphere) against world colliders
+    // so the fox's head and nose never clip into boulders, trees, shrines, or Fox Den walls.
     let supportY = sampleHeight(this.position.x, this.position.z);
-    const foxRadius = 0.42;
+    const bodyRadius = 0.54;
+    const headOffset = 0.62;
+    const headRadius = 0.48;
 
-    for (const c of terrain.colliders) {
-      if (this.position.y + 0.95 < c.baseY) continue;
-      const dx = this.position.x - c.x;
-      const dz = this.position.z - c.z;
-      const distSq = dx * dx + dz * dz;
-      const minDist = c.radius + foxRadius;
-      if (distSq < minDist * minDist) {
-        if (c.walkableTop && this.position.y >= c.topY - 0.68) {
-          supportY = Math.max(supportY, c.topY);
-        } else if (this.position.y < c.topY - 0.15) {
-          const dist = Math.sqrt(distSq) || 0.001;
-          const push = minDist - dist;
-          this.position.x += (dx / dist) * push;
-          this.position.z += (dz / dist) * push;
+    const fwdSin = Math.sin(this.heading);
+    const fwdCos = Math.cos(this.heading);
+
+    // 2 iterations cleanly resolve wedges/corners between adjacent boulders or den wall segments
+    for (let iter = 0; iter < 2; iter++) {
+      for (const c of terrain.colliders) {
+        if (this.position.y + 0.95 < c.baseY) continue;
+
+        // 1) Torso / hip sphere (handles standing on walkable boulders/logs + solid push-out)
+        const bdx = this.position.x - c.x;
+        const bdz = this.position.z - c.z;
+        const bDistSq = bdx * bdx + bdz * bdz;
+        const bMinDist = c.radius + bodyRadius;
+
+        let standingOnThis = false;
+        if (bDistSq < bMinDist * bMinDist) {
+          if (c.walkableTop && this.position.y >= c.topY - 0.68) {
+            supportY = Math.max(supportY, c.topY);
+            standingOnThis = true;
+          } else if (this.position.y < c.topY - 0.12) {
+            const dist = Math.sqrt(bDistSq) || 0.001;
+            const nx = bdx / dist;
+            const nz = bdz / dist;
+            const push = bMinDist - dist;
+            this.position.x += nx * push;
+            this.position.z += nz * push;
+            const intoVel = this.velocity.x * nx + this.velocity.z * nz;
+            if (intoVel < 0) {
+              this.velocity.x -= nx * intoVel;
+              this.velocity.z -= nz * intoVel;
+            }
+          }
+        }
+
+        // 2) Head / snout sphere (prevents nose/head from poking into vertical rock/wall/tree geometry)
+        if (!standingOnThis && this.position.y < c.topY - 0.12) {
+          // Only check head sphere if the obstacle actually reaches head height (y + 0.55)
+          if (c.topY > this.position.y + 0.35 && this.position.y + 1.05 > c.baseY) {
+            const hx = this.position.x + fwdSin * headOffset;
+            const hz = this.position.z + fwdCos * headOffset;
+            const hdx = hx - c.x;
+            const hdz = hz - c.z;
+            const hDistSq = hdx * hdx + hdz * hdz;
+            const hMinDist = c.radius + headRadius;
+            if (hDistSq < hMinDist * hMinDist) {
+              const dist = Math.sqrt(hDistSq) || 0.001;
+              const nx = hdx / dist;
+              const nz = hdz / dist;
+              const push = hMinDist - dist;
+              this.position.x += nx * push;
+              this.position.z += nz * push;
+              const intoVel = this.velocity.x * nx + this.velocity.z * nz;
+              if (intoVel < 0) {
+                this.velocity.x -= nx * intoVel;
+                this.velocity.z -= nz * intoVel;
+              }
+            }
+          }
         }
       }
     }
+
+    // Re-sample ground height at final resolved position (including slight nose terrain check on steep banks)
+    const resolvedGround = sampleHeight(this.position.x, this.position.z);
+    supportY = Math.max(supportY, resolvedGround);
 
     // Solid walkable Fox Den roof dome & interior ceiling clamp:
     // Jumping onto the den lands solidly on top of the mossy mound — the ONLY way inside is through the south hole entrance!
@@ -683,12 +734,15 @@ export class FoxController {
     const chaseEnv = this.tailChaseTimer > 0 ? Math.sin((this.tailChaseTimer / this.tailChaseDuration) * Math.PI) : 0;
     const digEnv = this.digTimer > 0 ? Math.sin((this.digTimer / this.digDuration) * Math.PI) : 0;
 
-    // Terrain slope pitch alignment
+    // Terrain slope pitch alignment (blending surface normal + forward nose height so snout stays above steep banks)
     const norm = sampleNormal(this.position.x, this.position.z);
     const fwdX = Math.sin(this.heading);
     const fwdZ = Math.cos(this.heading);
+    const noseGroundH = sampleHeight(this.position.x + fwdX * 0.92, this.position.z + fwdZ * 0.92);
+    const noseSlope = Math.atan2(-(noseGroundH - this.position.y), 0.92);
+    const normalSlope = Math.asin(clamp(-(norm.x * fwdX + norm.z * fwdZ), -0.5, 0.5));
     const slopePitch = this.isGrounded
-      ? Math.asin(clamp(-(norm.x * fwdX + norm.z * fwdZ), -0.5, 0.5))
+      ? clamp(Math.min(normalSlope, noseSlope * 0.85), -0.62, 0.45)
       : clamp(-this.velocity.y * 0.055, -0.45, 0.45);
 
     this.currentPitch = lerp(this.currentPitch, slopePitch, Math.min(1, dt * 9));

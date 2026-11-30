@@ -99,7 +99,7 @@ export class WorldEnvironment {
         terrain.addCollider({
           x,
           z,
-          radius: 4.1,
+          radius: 4.9,
           baseY: -2,
           topY: 12,
           walkableTop: false,
@@ -124,7 +124,7 @@ export class WorldEnvironment {
       terrain.addCollider({
         x: br.x,
         z: br.z,
-        radius: br.r * 0.85,
+        radius: br.r * 1.05,
         baseY: y - 2,
         topY: y + br.r * 1.8,
         walkableTop: false,
@@ -207,7 +207,7 @@ export class WorldEnvironment {
       terrain.addCollider({
         x: p.x,
         z: p.z,
-        radius: 0.42 * p.scale,
+        radius: 0.48 * p.scale,
         baseY: p.y - 1,
         topY: p.y + 4 * p.scale,
         walkableTop: false,
@@ -297,13 +297,13 @@ export class WorldEnvironment {
       col.offsetHSL(0, 0, (rand() - 0.5) * 0.08);
       inst.setColorAt(i, col);
 
-      const radius = Math.max(r.sx, r.sz) * 0.78;
+      const radius = Math.max(r.sx, r.sz) * 0.96;
       terrain.addCollider({
         x: r.x,
         z: r.z,
         radius,
         baseY: r.y - 0.5,
-        topY: r.y + r.sy * 1.05,
+        topY: r.y + r.sy * 1.18,
         walkableTop: true,
       });
     });
@@ -354,16 +354,16 @@ export class WorldEnvironment {
 
       const dx = Math.cos(l.rotY);
       const dz = -Math.sin(l.rotY);
-      for (const offset of [-l.len * 0.32, 0, l.len * 0.32]) {
+      for (const offset of [-l.len * 0.4, -l.len * 0.2, 0, l.len * 0.2, l.len * 0.4]) {
         const cx = l.x + dx * offset;
         const cz = l.z + dz * offset;
         const cy = sampleHeight(cx, cz);
         terrain.addCollider({
           x: cx,
           z: cz,
-          radius: l.r * 1.15,
+          radius: l.r * 1.18,
           baseY: cy - 0.3,
-          topY: cy + l.r * 1.35,
+          topY: cy + l.r * 1.45,
           walkableTop: true,
         });
       }

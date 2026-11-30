@@ -67,7 +67,7 @@ export class ShrineAndScentSystem {
       terrain.addCollider({
         x: spec.x,
         z: spec.z,
-        radius: 1.55,
+        radius: 1.9,
         baseY: y - 0.5,
         topY: y + 3.2,
         walkableTop: false,

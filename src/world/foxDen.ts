@@ -58,7 +58,7 @@ export class FoxDenLandmark {
     const wallRadius = 7.4;
     for (let i = 0; i < wallCount; i++) {
       const t = i / (wallCount - 1);
-      const angle = 0.22 * Math.PI + t * 1.56 * Math.PI; // skips south doorway cleanly
+      const angle = 0.24 * Math.PI + t * 1.52 * Math.PI; // skips south doorway cleanly
       const wx = Math.sin(angle) * wallRadius;
       const wz = Math.cos(angle) * wallRadius;
 
@@ -80,11 +80,11 @@ export class FoxDenLandmark {
       mossCap.receiveShadow = true;
       root.add(mossCap);
 
-      // Solid overlapping perimeter wall collider (walkable on top so fox can leap onto the mound, zero side gaps!)
+      // Solid overlapping perimeter wall collider matching outer boulder surface
       terrain.addCollider({
         x: cx + wx,
         z: cz + wz,
-        radius: 2.55,
+        radius: 2.95,
         baseY: floorY - 1.5,
         topY: floorY + 4.35,
         walkableTop: true,
