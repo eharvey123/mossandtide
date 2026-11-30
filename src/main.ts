@@ -176,7 +176,10 @@ const triggerYip = () => {
         } else if (count === 3) {
           hud.showToast('The tide recedes! A dry sandbar emerges toward The Sunken Arch.');
         } else if (count === 4) {
-          hud.showToast('All spirits awakened. Golden hour washes across Moss & Tide.', 6500);
+          hud.showToast(
+            'All spirits awakened! Golden hour fills the sky — follow Scent Vision home to the Fox Den.',
+            7000,
+          );
         }
       } else if (chimed) {
         sound.playChime();

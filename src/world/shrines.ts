@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { clamp, lerp } from './noise';
-import { sampleHeight, TerrainSystem, ZoneId } from './terrain';
+import { FOX_DEN_ENTRANCE_XZ, FOX_DEN_XZ, isInsideFoxDen, sampleHeight, TerrainSystem, ZoneId } from './terrain';
 
 export interface ShrineData {
   id: number;
@@ -29,6 +29,18 @@ export class ShrineAndScentSystem {
   private readonly scentProgress: Float32Array;
   private readonly scentLane: Float32Array;
   private scentAlpha = 0;
+  private readonly denEntrancePos = new THREE.Vector3(
+    FOX_DEN_ENTRANCE_XZ.x,
+    sampleHeight(FOX_DEN_ENTRANCE_XZ.x, FOX_DEN_ENTRANCE_XZ.z),
+    FOX_DEN_ENTRANCE_XZ.z,
+  );
+  private readonly denCenterPos = new THREE.Vector3(
+    FOX_DEN_XZ.x,
+    sampleHeight(FOX_DEN_XZ.x, FOX_DEN_XZ.z),
+    FOX_DEN_XZ.z,
+  );
+  private readonly shrineTint = new THREE.Color('#ffffff');
+  private readonly denWarmTint = new THREE.Color('#ffd38a');
 
   // Awakening burst particles
   private readonly burstParticles: {
@@ -333,17 +345,31 @@ export class ShrineAndScentSystem {
       }
     }
 
-    // 2. Update Scent Vision windborne ribbons toward nearest undiscovered shrine
+    // 2. Update Scent Vision windborne ribbons:
+    // Guide toward the nearest undiscovered shrine, and once all shrines are awakened,
+    // carry a warm hearth-scent trail leading home to The Fox Den!
     const targetShrine = this.getNearestUnawakenedShrine(foxPos);
-    const targetAlpha = targetShrine ? (scentHeld ? 0.92 : 0.0) : 0.0;
+    const guidingToDen = !targetShrine && this.getAwakenedCount() >= this.shrines.length && !isInsideFoxDen(foxPos.x, foxPos.z);
+
+    let scentTargetPos: THREE.Vector3 | null = null;
+    if (targetShrine) {
+      scentTargetPos = targetShrine.position;
+    } else if (guidingToDen) {
+      // Guide into the south root archway first, then right to the warm leafy nest once near the entrance
+      const distToEntrance = Math.hypot(foxPos.x - this.denEntrancePos.x, foxPos.z - this.denEntrancePos.z);
+      scentTargetPos = distToEntrance > 10 ? this.denEntrancePos : this.denCenterPos;
+    }
+
+    const targetAlpha = scentTargetPos ? (scentHeld ? 0.92 : 0.0) : 0.0;
     this.scentAlpha = lerp(this.scentAlpha, targetAlpha, Math.min(1, dt * 4.5));
     this.scentMat.opacity = this.scentAlpha;
+    this.scentMat.color.lerp(guidingToDen ? this.denWarmTint : this.shrineTint, Math.min(1, dt * 3.5));
 
     let scentLeadPoint: THREE.Vector3 | null = null;
 
-    if (targetShrine && this.scentAlpha > 0.01) {
+    if (scentTargetPos && this.scentAlpha > 0.01) {
       const posAttr = this.scentParticles.geometry.attributes.position as THREE.BufferAttribute;
-      const start = targetShrine.position;
+      const start = scentTargetPos;
       const end = foxPos;
       const totalDist = start.distanceTo(end);
       const dirX = (end.x - start.x) / (totalDist || 1);
