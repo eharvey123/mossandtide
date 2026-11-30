@@ -12,8 +12,10 @@ Roam a quiet, misty 500m × 500m coastal headland as a nimble fox—following wi
 | Sprint | `Shift` |
 | Jump / Pounce | `Space` (tap to jump, hold briefly & release to pounce) |
 | Scent Vision | Hold `E` or Right-Click |
-| Yip / Bark | `F` or Left-Click |
-| Rest / Curl Up | `C` |
+| Yip / Bark & Kit Parade | `F` or Left-Click |
+| Dig / Carry / Place Den Treasure | `G` |
+| Playful Tail-Chase Spin | `Q` |
+| Rest / Curl Up (Stretch on wake!) | `C` |
 | Orbit / Zoom Camera | Mouse Drag / Scroll Wheel |
 | Mute / Controls Help | `M` / `H` |
 

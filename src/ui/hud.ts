@@ -6,6 +6,7 @@ export class HudController {
   private readonly hud = document.getElementById('hud')!;
   private readonly shrineDots = Array.from(document.querySelectorAll<HTMLElement>('.shrine-dot'));
   private readonly shrineLabel = document.getElementById('shrine-label')!;
+  private readonly treasureLabel = document.getElementById('treasure-label')!;
   private readonly zoneBanner = document.getElementById('zone-banner')!;
   private readonly zoneName = document.getElementById('zone-name')!;
   private readonly zoneSub = document.getElementById('zone-sub')!;
@@ -55,7 +56,13 @@ export class HudController {
     this.shrineDots.forEach((dot, idx) => {
       dot.classList.toggle('awakened', idx < awakenedCount);
     });
-    this.shrineLabel.textContent = `${awakenedCount} / 4 Shrines Awakened`;
+    this.shrineLabel.textContent = `${awakenedCount} / 4 Shrines`;
+  }
+
+  public updateTreasures(placedCount: number, totalCount: number, carriedName: string | null): void {
+    this.treasureLabel.textContent = carriedName
+      ? `✦ ${placedCount} / ${totalCount} Den · Carrying`
+      : `✦ ${placedCount} / ${totalCount} Den`;
   }
 
   public showZoneBanner(zone: ZoneInfo): void {

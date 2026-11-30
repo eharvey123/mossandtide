@@ -8,6 +8,9 @@ export interface WildlifeYipResponse {
   squirrelsScattered: number;
   adultFoxReplied: boolean;
   babyFoxReplied: boolean;
+  kitsJoinedParade: number;
+  kitsReleasedHome: number;
+  paradeCount: number;
 }
 
 interface NpcFoxAgent {
@@ -27,10 +30,13 @@ interface NpcFoxAgent {
   gaitPhase: number;
   hopVel: number;
   hopY: number;
+  copyHopDelay: number;
+  copyHopVel: number;
   excitedTimer: number;
   replyDelay: number;
   curled: number; // 0..1
   inDen: boolean;
+  inParade: boolean;
 }
 
 interface SquirrelAgent {
@@ -124,6 +130,7 @@ export class WildlifeSystem {
   public readonly group = new THREE.Group();
 
   private readonly npcFoxes: NpcFoxAgent[] = [];
+  private readonly paradeOrder: NpcFoxAgent[] = [];
   private readonly squirrels: SquirrelAgent[] = [];
   private readonly gulls: GullAgent[] = [];
   private readonly puffins: PuffinAgent[] = [];
@@ -320,10 +327,13 @@ export class WildlifeSystem {
         gaitPhase: Math.random() * 6,
         hopVel: 0,
         hopY: 0,
+        copyHopDelay: -1,
+        copyHopVel: 0,
         excitedTimer: 0,
         replyDelay: -1,
         curled: s.inDen ? 0.6 : 0,
         inDen: s.inDen,
+        inParade: false,
       });
     }
   }
@@ -798,23 +808,77 @@ export class WildlifeSystem {
   }
 
   // ---------------------------------------------------------------------------
-  // INTERACTIONS: YIP RESPONSE & NEAREST LOOK-AT TARGET
+  // INTERACTIONS: YIP RESPONSE, BABY KIT PARADE & NEAREST LOOK-AT TARGET
   // ---------------------------------------------------------------------------
-  public handleFoxYip(origin: THREE.Vector3, radius = 19): WildlifeYipResponse {
+  public getParadeCount(): number {
+    return this.paradeOrder.length;
+  }
+
+  public notifyPlayerJump(isPounce: boolean): void {
+    // Staggered adorable copycat hops down the baby fox parade line!
+    this.paradeOrder.forEach((kit, idx) => {
+      kit.copyHopDelay = 0.12 + idx * 0.14;
+      kit.copyHopVel = isPounce ? 6.8 : 5.1;
+      if (isPounce) {
+        kit.excitedTimer = Math.max(kit.excitedTimer, 1.8);
+        kit.replyDelay = 0.14 + idx * 0.14;
+      }
+    });
+  }
+
+  public celebrateDenTreasure(): void {
+    for (const f of this.npcFoxes) {
+      if (f.inParade || f.pos.distanceTo(new THREE.Vector3(FOX_DEN_XZ.x, f.pos.y, FOX_DEN_XZ.z)) < 16) {
+        f.excitedTimer = 4.0;
+        f.hopVel = f.isBaby ? 6.4 : 4.8;
+        f.replyDelay = 0.15 + Math.random() * 0.25;
+      }
+    }
+  }
+
+  public handleFoxYip(origin: THREE.Vector3, radius = 19, insideDen = false): WildlifeYipResponse {
     let birdsScattered = 0;
     let crabsScattered = 0;
     let squirrelsScattered = 0;
     let adultFoxReplied = false;
     let babyFoxReplied = false;
+    let kitsJoinedParade = 0;
+    let kitsReleasedHome = 0;
 
-    // 1. Other foxes & baby kits react playfully and yip back!
+    // If yipping inside the Fox Den while leading a parade, let the kits happily play home in the den!
+    if (insideDen && this.paradeOrder.length > 0) {
+      for (const kit of this.paradeOrder) {
+        kit.inParade = false;
+        kit.home.set(FOX_DEN_XZ.x + (Math.random() - 0.5) * 4, sampleHeight(FOX_DEN_XZ.x, FOX_DEN_XZ.z), FOX_DEN_XZ.z + (Math.random() - 0.5) * 4);
+        kit.target.copy(kit.home);
+        kit.excitedTimer = 3.2;
+        kit.hopVel = 5.8;
+        kit.replyDelay = 0.2 + Math.random() * 0.22;
+        kitsReleasedHome++;
+      }
+      this.paradeOrder.length = 0;
+      babyFoxReplied = true;
+    }
+
+    // 1. Other foxes & baby kits react playfully, yip back, and nearby free kits join the Parade!
     for (const f of this.npcFoxes) {
-      if (f.pos.distanceTo(origin) < radius + 5) {
+      const dist = f.pos.distanceTo(origin);
+      if (dist < radius + 5) {
         f.excitedTimer = 3.5;
-        f.hopVel = f.isBaby ? 5.6 : 4.2;
-        f.replyDelay = f.isBaby ? 0.22 + Math.random() * 0.2 : 0.32 + Math.random() * 0.18;
-        if (f.isBaby) babyFoxReplied = true;
-        else adultFoxReplied = true;
+        f.hopVel = f.isBaby ? 5.8 : 4.2;
+        if (f.replyDelay <= 0) {
+          f.replyDelay = f.isBaby ? 0.2 + Math.random() * 0.22 : 0.32 + Math.random() * 0.18;
+        }
+        if (f.isBaby) {
+          babyFoxReplied = true;
+          if (!f.inParade && !insideDen && dist < 17) {
+            f.inParade = true;
+            this.paradeOrder.push(f);
+            kitsJoinedParade++;
+          }
+        } else {
+          adultFoxReplied = true;
+        }
       }
     }
 
@@ -896,6 +960,9 @@ export class WildlifeSystem {
       squirrelsScattered,
       adultFoxReplied,
       babyFoxReplied,
+      kitsJoinedParade,
+      kitsReleasedHome,
+      paradeCount: this.paradeOrder.length,
     };
   }
 
@@ -941,10 +1008,11 @@ export class WildlifeSystem {
     dt: number,
     time: number,
     foxPos: THREE.Vector3,
+    foxHeading: number,
     playerResting: boolean,
     onNpcFoxYip: (isBaby: boolean) => void,
   ): void {
-    // 1. Update Other Foxes & Baby Fox Kits
+    // 1. Update Other Foxes & Baby Fox Kits (including Baby Fox Parade single-file follow!)
     for (const f of this.npcFoxes) {
       f.excitedTimer = Math.max(0, f.excitedTimer - dt);
 
@@ -957,9 +1025,19 @@ export class WildlifeSystem {
         }
       }
 
+      // Trigger staggered copycat jump when player jumped/pounced!
+      if (f.copyHopDelay > 0) {
+        f.copyHopDelay -= dt;
+        if (f.copyHopDelay <= 0) {
+          f.copyHopDelay = -1;
+          if (f.hopY <= 0.05) {
+            f.hopVel = f.copyHopVel;
+          }
+        }
+      }
+
       const distToPlayer = f.pos.distanceTo(foxPos);
-      const shouldCurl = playerResting && distToPlayer < 8.5;
-      f.curled = lerp(f.curled, shouldCurl ? 1 : 0, Math.min(1, dt * 3.5));
+      const paradeIdx = f.inParade ? this.paradeOrder.indexOf(f) : -1;
 
       // Playful hop physics
       if (f.hopY > 0 || f.hopVel > 0) {
@@ -972,34 +1050,83 @@ export class WildlifeSystem {
       }
 
       let moving = false;
-      if (f.curled < 0.35) {
-        // Baby kits playfully trot closer to greet the player when nearby!
-        if (f.isBaby && distToPlayer < 12 && distToPlayer > 3.1 && f.pos.distanceTo(f.home) < f.maxWanderRadius + 8) {
-          f.target.copy(foxPos);
-          f.waitTimer = 0;
+      let moveSpeed = f.speed * (f.excitedTimer > 0 ? 1.35 : 1.0);
+      let stopDist = 0.85;
+
+      if (paradeIdx >= 0) {
+        // Parade mode! Follow cleanly in a wobbling single-file line behind the player (or cozy circle when player rests!)
+        if (playerResting) {
+          const restAngle = foxHeading + Math.PI * 0.72 + (paradeIdx - 1) * 0.82;
+          f.target.set(
+            foxPos.x + Math.sin(restAngle) * 1.95,
+            foxPos.y,
+            foxPos.z + Math.cos(restAngle) * 1.95,
+          );
+          stopDist = 0.45;
+          moveSpeed = 4.6;
         } else {
-          const distToTarget = Math.hypot(f.target.x - f.pos.x, f.target.z - f.pos.z);
-          if (distToTarget < 0.9) {
-            f.waitTimer -= dt;
-            if (f.waitTimer <= 0) {
-              const a = Math.random() * Math.PI * 2;
-              const r = Math.random() * f.maxWanderRadius;
-              const tx = f.home.x + Math.cos(a) * r;
-              const tz = f.home.z + Math.sin(a) * r;
-              if (sampleHeight(tx, tz) > 2.6) {
-                f.target.set(tx, sampleHeight(tx, tz), tz);
-              }
-              f.waitTimer = f.isBaby ? 1.2 + Math.random() * 2.2 : 2.5 + Math.random() * 4.0;
-            }
+          const leaderPos = paradeIdx === 0 ? foxPos : this.paradeOrder[paradeIdx - 1].pos;
+          const leaderHeading = paradeIdx === 0 ? foxHeading : this.paradeOrder[paradeIdx - 1].heading;
+          const spacing = paradeIdx === 0 ? 2.25 : 1.95;
+          const wobble = Math.sin(time * 3.8 + paradeIdx * 1.7) * 0.42;
+          const behindX = -Math.sin(leaderHeading);
+          const behindZ = -Math.cos(leaderHeading);
+          const sideX = Math.cos(leaderHeading);
+          const sideZ = -Math.sin(leaderHeading);
+
+          f.target.set(
+            leaderPos.x + behindX * spacing + sideX * wobble,
+            leaderPos.y,
+            leaderPos.z + behindZ * spacing + sideZ * wobble,
+          );
+          stopDist = 0.6;
+          const gap = Math.hypot(f.target.x - f.pos.x, f.target.z - f.pos.z);
+          moveSpeed = gap > 4.5 ? clamp(gap * 2.2, 6.5, 14.5) : 5.6;
+
+          // If player vaulted a huge cliff and left a kit far behind, let the kit bound smoothly back up
+          if (gap > 42) {
+            f.pos.set(f.target.x, sampleHeight(f.target.x, f.target.z), f.target.z);
           }
         }
 
+        const shouldCurl = playerResting && Math.hypot(f.target.x - f.pos.x, f.target.z - f.pos.z) < 0.75;
+        f.curled = lerp(f.curled, shouldCurl ? 1 : 0, Math.min(1, dt * 3.8));
+      } else {
+        const shouldCurl = playerResting && distToPlayer < 8.5;
+        f.curled = lerp(f.curled, shouldCurl ? 1 : 0, Math.min(1, dt * 3.5));
+
+        if (f.curled < 0.35) {
+          // Non-parade baby kits playfully trot closer to greet the player when nearby
+          if (f.isBaby && distToPlayer < 12 && distToPlayer > 3.1 && f.pos.distanceTo(f.home) < f.maxWanderRadius + 8) {
+            f.target.copy(foxPos);
+            f.waitTimer = 0;
+            stopDist = 2.8;
+          } else {
+            const distToTarget = Math.hypot(f.target.x - f.pos.x, f.target.z - f.pos.z);
+            if (distToTarget < 0.9) {
+              f.waitTimer -= dt;
+              if (f.waitTimer <= 0) {
+                const a = Math.random() * Math.PI * 2;
+                const r = Math.random() * f.maxWanderRadius;
+                const tx = f.home.x + Math.cos(a) * r;
+                const tz = f.home.z + Math.sin(a) * r;
+                if (sampleHeight(tx, tz) > 2.6) {
+                  f.target.set(tx, sampleHeight(tx, tz), tz);
+                }
+                f.waitTimer = f.isBaby ? 1.2 + Math.random() * 2.2 : 2.5 + Math.random() * 4.0;
+              }
+            }
+          }
+        }
+      }
+
+      if (f.curled < 0.35) {
         const dx = f.target.x - f.pos.x;
         const dz = f.target.z - f.pos.z;
         const dist = Math.hypot(dx, dz);
-        if (dist > (f.isBaby && distToPlayer < 12 ? 2.8 : 0.85)) {
+        if (dist > stopDist) {
           moving = true;
-          const step = Math.min(dist, f.speed * (f.excitedTimer > 0 ? 1.35 : 1.0) * dt);
+          const step = Math.min(dist, moveSpeed * dt);
           f.pos.x += (dx / dist) * step;
           f.pos.z += (dz / dist) * step;
 
@@ -1007,9 +1134,8 @@ export class WildlifeSystem {
           let diff = desiredHeading - f.heading;
           while (diff > Math.PI) diff -= Math.PI * 2;
           while (diff < -Math.PI) diff += Math.PI * 2;
-          f.heading += diff * Math.min(1, dt * 7);
+          f.heading += diff * Math.min(1, dt * 8.5);
         } else if (distToPlayer < 10) {
-          // Turn warmly to face the player fox
           const lookHeading = Math.atan2(foxPos.x - f.pos.x, foxPos.z - f.pos.z);
           let diff = lookHeading - f.heading;
           while (diff > Math.PI) diff -= Math.PI * 2;
@@ -1022,15 +1148,17 @@ export class WildlifeSystem {
       f.root.position.set(f.pos.x, f.pos.y + f.hopY, f.pos.z);
       f.root.rotation.y = f.heading;
 
-      // Procedural trot, tail wag, and curled-up rest
+      // Procedural trot, wobbly baby parade bounce, tail wag, and curled-up rest
       if (moving) {
-        f.gaitPhase += dt * (f.isBaby ? 13 : 9.5);
-        const swing = Math.sin(f.gaitPhase) * 0.62;
+        const gaitRate = f.isBaby ? clamp(moveSpeed * 2.6, 12, 22) : 9.5;
+        f.gaitPhase += dt * gaitRate;
+        const swing = Math.sin(f.gaitPhase) * 0.66;
         f.legs[0].rotation.x = swing;
         f.legs[3].rotation.x = swing;
         f.legs[1].rotation.x = -swing;
         f.legs[2].rotation.x = -swing;
-        f.body.position.y = Math.abs(Math.sin(f.gaitPhase)) * 0.08;
+        f.body.position.y = Math.abs(Math.sin(f.gaitPhase)) * (f.isBaby ? 0.11 : 0.08);
+        f.body.rotation.z = f.isBaby ? Math.sin(f.gaitPhase) * 0.09 : 0;
       } else {
         const restLeg = f.curled * 1.1;
         f.legs[0].rotation.x = lerp(f.legs[0].rotation.x, -restLeg, dt * 8);
@@ -1038,13 +1166,14 @@ export class WildlifeSystem {
         f.legs[2].rotation.x = lerp(f.legs[2].rotation.x, restLeg, dt * 8);
         f.legs[3].rotation.x = lerp(f.legs[3].rotation.x, restLeg, dt * 8);
         f.body.position.y = -f.curled * 0.3;
+        f.body.rotation.z = lerp(f.body.rotation.z, 0, dt * 8);
       }
 
-      // Expressive tail wag (faster when excited or player is nearby!)
-      const wagSpeed = f.excitedTimer > 0 || distToPlayer < 8 ? 9.5 : 2.6;
-      const wagAmp = f.excitedTimer > 0 || distToPlayer < 8 ? 0.45 : 0.14;
+      // Expressive tail wag (extra lively when parading or excited!)
+      const wagSpeed = f.inParade || f.excitedTimer > 0 || distToPlayer < 8 ? 10.5 : 2.6;
+      const wagAmp = f.inParade || f.excitedTimer > 0 || distToPlayer < 8 ? 0.48 : 0.14;
       f.tail.rotation.y = f.curled > 0.4 ? -0.95 * f.curled : Math.sin(time * wagSpeed + f.gaitPhase) * wagAmp;
-      f.tail.rotation.x = f.excitedTimer > 0 ? 0.32 : 0.12;
+      f.tail.rotation.x = f.inParade || f.excitedTimer > 0 ? 0.34 : 0.12;
       f.head.rotation.y = f.curled > 0.4 ? -0.75 * f.curled : Math.sin(time * 1.6 + f.home.x) * 0.14;
     }
 

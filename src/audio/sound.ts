@@ -272,6 +272,88 @@ export class SoundEngine {
     osc2.stop(now + 0.24);
   }
 
+  public playLeafRustle(bigPounce: boolean): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    const bursts = bigPounce ? 4 : 2;
+    for (let i = 0; i < bursts; i++) {
+      const start = now + i * 0.055;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      src.playbackRate.value = 1.2 + Math.random() * 0.45;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 1800 + Math.random() * 900;
+      filter.Q.value = 0.9;
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(bigPounce ? 0.16 : 0.11, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.18);
+
+      src.connect(filter).connect(gain).connect(this.masterGain);
+      src.start(start, Math.random() * 2, 0.22);
+    }
+  }
+
+  public playCoatShake(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    for (let i = 0; i < 5; i++) {
+      const start = now + i * 0.09;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      src.playbackRate.value = 1.0 + Math.random() * 0.3;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 1400 + (i % 2) * 450;
+      filter.Q.value = 1.1;
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.12, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.11);
+
+      src.connect(filter).connect(gain).connect(this.masterGain);
+      src.start(start, Math.random() * 2, 0.14);
+    }
+  }
+
+  public playDig(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    for (let i = 0; i < 4; i++) {
+      const start = now + i * 0.115;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      src.playbackRate.value = 0.8 + Math.random() * 0.25;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 650 + Math.random() * 280;
+      filter.Q.value = 1.0;
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.15, start + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.11);
+
+      src.connect(filter).connect(gain).connect(this.masterGain);
+      src.start(start, Math.random() * 2, 0.14);
+    }
+  }
+
+  public playTreasureSparkle(placedInDen: boolean): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const notes = placedInDen ? [587.33, 739.99, 880.0, 1174.66] : [659.25, 880.0, 1108.73];
+    notes.forEach((freq, i) => {
+      this.playPianoNote(freq, now + i * 0.09, 0.09, 1.5);
+    });
+  }
+
   public playChime(): void {
     if (!this.ctx || !this.masterGain || this.muted) return;
     const now = this.ctx.currentTime;

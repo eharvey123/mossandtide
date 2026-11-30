@@ -6,9 +6,10 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
 import { SoundEngine } from './audio/sound';
-import { FoxController, FoxInputState } from './player/fox';
+import { FoxController, FoxInputState, FoxStepCallbacks } from './player/fox';
 import { HudController } from './ui/hud';
 import { AtmosphereSystem } from './world/atmosphere';
+import { CozyDetailsSystem } from './world/cozyDetails';
 import { WorldEnvironment } from './world/foliage';
 import { FoxDenLandmark } from './world/foxDen';
 import { clamp, lerp } from './world/noise';
@@ -50,7 +51,7 @@ const bloomPass = new UnrealBloomPass(
   new THREE.Vector2(window.innerWidth, window.innerHeight),
   0.34, // strength
   0.55, // radius
-  0.92, // high threshold so only fireflies, scent ribbons, lantern mushrooms, soundwaves & awakened shrines bloom
+  0.92, // high threshold so only fireflies, scent ribbons, lantern mushrooms, treasure sparkles & awakened shrines bloom
 );
 composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
@@ -77,6 +78,9 @@ scene.add(worldEnv.group);
 const wildlife = new WildlifeSystem();
 scene.add(wildlife.group);
 
+const cozyDetails = new CozyDetailsSystem();
+scene.add(cozyDetails.group);
+
 const fox = new FoxController(scene);
 fox.isResting = true; // Curled up peacefully on Driftwood Cove beach during title screen
 
@@ -87,6 +91,7 @@ let started = false;
 let currentZone: ZoneId | null = null;
 const visitedZones = new Set<ZoneId>();
 let scentCuePlayed = false;
+let butterflyNoseToastShown = false;
 
 const hud = new HudController(
   () => {
@@ -106,7 +111,7 @@ const hud = new HudController(
   },
 );
 
-// 4. Input Handling (Keyboard + Smooth Mouse Drag Orbit + Right-Click Scent + Left-Click Yip)
+// 4. Input Handling
 const input: FoxInputState = {
   forward: false,
   backward: false,
@@ -126,15 +131,37 @@ let lastPointerX = 0;
 let lastPointerY = 0;
 let userOrbitIdleTime = 0;
 
+const foxCallbacks: FoxStepCallbacks = {
+  onFootstep: (surface, sprinting) => {
+    sound.playFootstep(surface, sprinting);
+  },
+  onJump: (isPounce) => {
+    sound.playJump(isPounce);
+    wildlife.notifyPlayerJump(isPounce);
+  },
+  onYip: () => {},
+  onCoatShake: () => {
+    sound.playCoatShake();
+  },
+  onDig: () => {
+    sound.playDig();
+  },
+  onTailChase: () => {
+    sound.playJump(false);
+  },
+};
+
 const triggerYip = () => {
   if (!started) return;
   sound.init();
+  const insideDen = isInsideFoxDen(fox.position.x, fox.position.z);
+
   fox.triggerYip({
-    onFootstep: () => {},
-    onJump: () => {},
+    ...foxCallbacks,
     onYip: (origin) => {
       sound.playYip();
-      wildlife.handleFoxYip(origin, 19);
+      cozyDetails.scatterButterflies(origin);
+      const yipResp = wildlife.handleFoxYip(origin, 19, insideDen);
 
       const { awakened, chimed } = shrines.handleFoxYip(origin);
       if (awakened) {
@@ -153,13 +180,62 @@ const triggerYip = () => {
         }
       } else if (chimed) {
         sound.playChime();
+      } else if (yipResp.kitsReleasedHome > 0) {
+        hud.showToast('The baby fox kits scamper happily back to play in the Fox Den.');
+      } else if (yipResp.kitsJoinedParade > 0) {
+        if (yipResp.paradeCount >= 3) {
+          hud.showToast('All 3 baby fox kits are bouncing in parade behind you!');
+        } else {
+          hud.showToast(
+            `A baby fox kit joined your parade! (${yipResp.paradeCount}/3 — yip in the Fox Den to let them play home)`,
+          );
+        }
       }
     },
   });
 };
 
+const triggerTreasureInteract = () => {
+  if (!started) return;
+  sound.init();
+  const insideDen = isInsideFoxDen(fox.position.x, fox.position.z);
+  const res = cozyDetails.tryInteract(fox, insideDen, foxCallbacks, (dugName) => {
+    sound.playTreasureSparkle(false);
+    hud.updateTreasures(cozyDetails.getPlacedCount(), cozyDetails.treasures.length, dugName);
+    hud.showToast(`Dug up ${dugName}! Bring it back to decorate the Fox Den.`);
+  });
+
+  if (res.action === 'pickup' && res.treasureName) {
+    sound.playTreasureSparkle(false);
+    hud.updateTreasures(cozyDetails.getPlacedCount(), cozyDetails.treasures.length, res.treasureName);
+  } else if (res.action === 'drop' && res.treasureName) {
+    hud.updateTreasures(cozyDetails.getPlacedCount(), cozyDetails.treasures.length, null);
+    hud.showToast(`Set down ${res.treasureName}.`, 2600);
+  } else if (res.action === 'placed' && res.treasureName) {
+    const placed = res.placedCount ?? cozyDetails.getPlacedCount();
+    const total = res.totalCount ?? cozyDetails.treasures.length;
+    sound.playTreasureSparkle(true);
+    wildlife.celebrateDenTreasure();
+    hud.updateTreasures(placed, total, null);
+    if (placed >= total) {
+      sound.playDiscoveryCue();
+      hud.showToast(`Every coastal treasure now gleams inside the Fox Den! (${placed}/${total})`, 6000);
+    } else {
+      hud.showToast(`Placed ${res.treasureName} in the Fox Den! (${placed}/${total})`);
+    }
+  }
+};
+
 window.addEventListener('keydown', (e) => {
-  if (e.repeat && (e.code === 'KeyF' || e.code === 'KeyC' || e.code === 'KeyH' || e.code === 'KeyM')) {
+  if (
+    e.repeat &&
+    (e.code === 'KeyF' ||
+      e.code === 'KeyC' ||
+      e.code === 'KeyG' ||
+      e.code === 'KeyQ' ||
+      e.code === 'KeyH' ||
+      e.code === 'KeyM')
+  ) {
     return;
   }
   switch (e.code) {
@@ -196,6 +272,15 @@ window.addEventListener('keydown', (e) => {
       break;
     case 'KeyF':
       triggerYip();
+      break;
+    case 'KeyG':
+      triggerTreasureInteract();
+      break;
+    case 'KeyQ':
+      if (started) {
+        sound.init();
+        fox.triggerTailChase(foxCallbacks);
+      }
       break;
     case 'KeyC':
       if (started) fox.toggleRest();
@@ -318,16 +403,6 @@ let elapsed = 0;
 const smoothCamPos = new THREE.Vector3(SPAWN_XZ.x - 18, 16, SPAWN_XZ.z + 24);
 const smoothCamTarget = new THREE.Vector3(SPAWN_XZ.x + 12, 5, SPAWN_XZ.z - 16);
 
-const foxCallbacks = {
-  onFootstep: (surface: Parameters<SoundEngine['playFootstep']>[0], sprinting: boolean) => {
-    sound.playFootstep(surface, sprinting);
-  },
-  onJump: (isPounce: boolean) => {
-    sound.playJump(isPounce);
-  },
-  onYip: () => {},
-};
-
 function animate(): void {
   requestAnimationFrame(animate);
 
@@ -341,13 +416,25 @@ function animate(): void {
   // Update Shrines & Scent Vision
   const scentLeadPoint = shrines.update(dt, elapsed, fox.position, started && input.scentHeld);
 
-  // Update Fox Den glow & Wildlife (foxes, kits, squirrels, gulls, puffins, sandpipers, herons, crabs)
+  // Update Fox Den glow, Wildlife (with Baby Fox Parade!), Butterflies, Leaf Piles & Treasures
   foxDen.update(elapsed);
-  wildlife.update(dt, elapsed, fox.position, started && fox.isResting, (isBaby) => {
+  wildlife.update(dt, elapsed, fox.position, fox.heading, started && fox.isResting, (isBaby) => {
     sound.playNpcFoxYip(isBaby);
   });
+  cozyDetails.update(
+    dt,
+    elapsed,
+    fox,
+    (bigPounce) => sound.playLeafRustle(bigPounce),
+    () => {
+      if (started && !butterflyNoseToastShown) {
+        butterflyNoseToastShown = true;
+        hud.showToast('A butterfly gently perched on your nose.');
+      }
+    },
+  );
 
-  // Choose Fox Head Look-At target: active scent trail > nearby shrine > nearby wildlife (kits/foxes/squirrels/birds)
+  // Choose Fox Head Look-At target: active scent trail > nearby shrine > nearby wildlife
   let lookTarget: THREE.Vector3 | null = scentLeadPoint;
   if (!lookTarget) {
     const nearShrine = shrines.getNearestShrine(fox.position, 15);
@@ -374,7 +461,7 @@ function animate(): void {
     );
   }
 
-  // Zone Detection & Reactive Ambient Audio / Piano Cues
+  // Zone Detection & Contextual Interaction Prompts
   const insideDen = isInsideFoxDen(fox.position.x, fox.position.z);
   if (started) {
     const zone = getZone(fox.position.x, fox.position.z);
@@ -385,18 +472,24 @@ function animate(): void {
         visitedZones.add(zone);
         sound.playDiscoveryCue();
         if (zone === 'den') {
-          hud.showToast('You found the Fox Den — press C to curl up by the leafy nest.');
+          hud.showToast('You found the Fox Den — bring treasures here or press C to rest.');
         }
       }
     }
     sound.updateAmbient(zone, fox.position.y - currentTide);
 
-    // Contextual interaction prompt
+    const treasurePrompt = cozyDetails.getPrompt(fox.position, insideDen);
     const nearDormant = shrines.getNearestShrine(fox.position, 9.5);
-    if (nearDormant && !nearDormant.awakened) {
+    if (treasurePrompt) {
+      hud.setPrompt(treasurePrompt);
+    } else if (nearDormant && !nearDormant.awakened) {
       hud.setPrompt('Press F or Click to Yip and awaken the spirit');
     } else if (insideDen && !fox.isResting) {
-      hud.setPrompt('Press C to curl up in the Fox Den — or F to yip with the kits');
+      hud.setPrompt(
+        wildlife.getParadeCount() > 0
+          ? 'Press C to nap with the kits — or F to let them play home'
+          : 'Press C to curl up in the Fox Den — or F to yip with the kits',
+      );
     } else if (awakenedCount === 0 && elapsed < 14 && !input.scentHeld) {
       hud.setPrompt('Hold E or Right-Click for Scent Vision');
     } else {
@@ -406,7 +499,6 @@ function animate(): void {
 
   // Camera Update
   if (!started) {
-    // Frameless Title Screen: sweeping coastal orbit above Driftwood Cove & the 500m headland
     const titleAngle = elapsed * 0.08;
     const desiredPos = new THREE.Vector3(
       SPAWN_XZ.x + 14 + Math.cos(titleAngle) * 46,
@@ -435,7 +527,6 @@ function animate(): void {
       }
     }
 
-    // Gently draw camera closer & lower inside the cozy Fox Den so it glides cleanly under the mossy roof
     const maxDist = insideDen ? 4.3 : cameraDistance;
     const dist = fox.isResting ? (insideDen ? 3.8 : 5.2) : Math.min(cameraDistance, maxDist);
     const effectivePitch = insideDen ? clamp(cameraPitch, 0.06, 0.34) : cameraPitch;
@@ -449,7 +540,6 @@ function animate(): void {
       fox.position.z + Math.cos(cameraYaw) * horiz,
     );
 
-    // Keep camera above terrain & water surface, and below the Fox Den ceiling when inside
     const camGround = Math.max(sampleHeight(desiredPos.x, desiredPos.z), currentTide) + 0.85;
     if (desiredPos.y < camGround) desiredPos.y = camGround;
     if (insideDen) {

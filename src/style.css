@@ -177,6 +177,18 @@ body {
   color: var(--cream-soft);
 }
 
+.hud-divider {
+  width: 1px;
+  height: 14px;
+  background: rgba(246, 242, 234, 0.24);
+}
+
+.treasure-label {
+  font-size: 0.78rem;
+  letter-spacing: 0.08em;
+  color: var(--accent-gold);
+}
+
 .hud-top-right {
   position: absolute;
   top: 22px;

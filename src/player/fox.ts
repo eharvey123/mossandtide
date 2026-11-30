@@ -16,6 +16,9 @@ export interface FoxStepCallbacks {
   onFootstep: (surface: SurfaceType, sprinting: boolean) => void;
   onJump: (isPounce: boolean) => void;
   onYip: (origin: THREE.Vector3) => void;
+  onCoatShake?: () => void;
+  onDig?: () => void;
+  onTailChase?: () => void;
 }
 
 interface TailBone {
@@ -33,18 +36,31 @@ interface SoundwaveRing {
   maxAge: number;
 }
 
+interface FoxParticle {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  vel: THREE.Vector3;
+  age: number;
+  maxAge: number;
+  gravity: number;
+}
+
 export class FoxController {
   public readonly root = new THREE.Group();
   public readonly position = new THREE.Vector3(SPAWN_XZ.x, 3.5, SPAWN_XZ.z);
   public readonly velocity = new THREE.Vector3();
+  public readonly mouthSocket = new THREE.Group();
   public heading = Math.PI * 0.78; // Facing inland toward Driftwood Cove logs, first shrine, and Fox Den woods
   public isGrounded = true;
   public isResting = false;
   public isSprinting = false;
   public isChargingPounce = false;
+  public isPouncingAirborne = false;
+  public idleStillTime = 0;
 
   private readonly bodyPivot = new THREE.Group();
   private readonly headPivot = new THREE.Group();
+  private readonly noseMarker = new THREE.Object3D();
   private readonly earLeft = new THREE.Group();
   private readonly earRight = new THREE.Group();
   private readonly legs: { fl: THREE.Group; fr: THREE.Group; bl: THREE.Group; br: THREE.Group };
@@ -52,6 +68,9 @@ export class FoxController {
 
   private readonly rings: SoundwaveRing[] = [];
   private readonly ringGroup = new THREE.Group();
+  private readonly fxParticles: FoxParticle[] = [];
+  private readonly fxGroup = new THREE.Group();
+  private readonly dropletGeo = new THREE.OctahedronGeometry(0.045, 0);
 
   private turnRate = 0;
   private gaitPhase = 0;
@@ -61,10 +80,26 @@ export class FoxController {
   private yipAnimTimer = 0;
   private yipCooldown = 0;
   private restBlend = 0;
+  private restedDuration = 0;
   private headLookYaw = 0;
   private headLookPitch = 0;
   private currentBank = 0;
   private currentPitch = 0;
+
+  // Expressive mini-animation timers & states
+  private stretchTimer = 0;
+  private readonly stretchDuration = 0.9;
+  private wetness = 0;
+  private dryWaitTimer = 0;
+  private shakeTimer = 0;
+  private readonly shakeDuration = 0.75;
+  private shakeDropAccumulator = 0;
+  private tailChaseTimer = 0;
+  private readonly tailChaseDuration = 1.25;
+  private digTimer = 0;
+  private readonly digDuration = 0.56;
+  private digPuffAccumulator = 0;
+  private digCompleteCallback: (() => void) | null = null;
 
   constructor(scene: THREE.Scene) {
     const startY = sampleHeight(this.position.x, this.position.z);
@@ -77,6 +112,7 @@ export class FoxController {
 
     scene.add(this.root);
     scene.add(this.ringGroup);
+    scene.add(this.fxGroup);
   }
 
   private buildFoxMesh(): { fl: THREE.Group; fr: THREE.Group; bl: THREE.Group; br: THREE.Group } {
@@ -147,10 +183,17 @@ export class FoxController {
     chin.position.set(0, -0.05, 0.31);
     this.headPivot.add(chin);
 
-    // Nose tip
+    // Nose tip + marker for landing butterflies
     const nose = new THREE.Mesh(new THREE.SphereGeometry(0.045, 6, 6), darkMat);
     nose.position.set(0, 0.01, 0.52);
     this.headPivot.add(nose);
+
+    this.noseMarker.position.set(0, 0.07, 0.53);
+    this.headPivot.add(this.noseMarker);
+
+    // Mouth socket for visibly carrying coastal & forest treasures back to the Fox Den
+    this.mouthSocket.position.set(0, -0.05, 0.44);
+    this.headPivot.add(this.mouthSocket);
 
     // Expressive dark eyes
     const eyeGeo = new THREE.SphereGeometry(0.036, 6, 6);
@@ -235,11 +278,21 @@ export class FoxController {
     return { fl, fr, bl, br };
   }
 
+  public getNoseWorldPosition(out = new THREE.Vector3()): THREE.Vector3 {
+    this.root.updateMatrixWorld(true);
+    return this.noseMarker.getWorldPosition(out);
+  }
+
+  public isDigging(): boolean {
+    return this.digTimer > 0;
+  }
+
   public triggerYip(callbacks: FoxStepCallbacks): void {
     if (this.yipCooldown > 0) return;
     this.yipCooldown = 0.45;
     this.yipAnimTimer = 0.32;
     this.isResting = false;
+    this.idleStillTime = 0;
 
     // Emit glowing visual soundwave ring from snout
     const snoutWorld = new THREE.Vector3(0, 0.86, 0.92);
@@ -264,8 +317,60 @@ export class FoxController {
   }
 
   public toggleRest(): void {
-    if (!this.isGrounded) return;
-    this.isResting = !this.isResting;
+    if (!this.isGrounded || this.digTimer > 0) return;
+    if (this.isResting) {
+      this.wakeFromRest();
+    } else {
+      this.isResting = true;
+      this.tailChaseTimer = 0;
+      this.shakeTimer = 0;
+      this.stretchTimer = 0;
+    }
+  }
+
+  private wakeFromRest(): void {
+    this.isResting = false;
+    if (this.restedDuration > 1.2) {
+      // Cozy play-bow stretch after a nap!
+      this.stretchTimer = this.stretchDuration;
+    }
+    this.restedDuration = 0;
+  }
+
+  public triggerTailChase(callbacks: FoxStepCallbacks): void {
+    if (!this.isGrounded || this.digTimer > 0) return;
+    this.isResting = false;
+    this.stretchTimer = 0;
+    this.shakeTimer = 0;
+    this.tailChaseTimer = this.tailChaseDuration;
+    this.idleStillTime = 0;
+    callbacks.onTailChase?.();
+  }
+
+  public triggerDig(onComplete: () => void, callbacks: FoxStepCallbacks): void {
+    if (!this.isGrounded || this.digTimer > 0) return;
+    this.isResting = false;
+    this.stretchTimer = 0;
+    this.shakeTimer = 0;
+    this.tailChaseTimer = 0;
+    this.digTimer = this.digDuration;
+    this.digPuffAccumulator = 0;
+    this.digCompleteCallback = onComplete;
+    this.idleStillTime = 0;
+    callbacks.onDig?.();
+  }
+
+  private spawnFxParticle(pos: THREE.Vector3, vel: THREE.Vector3, colorHex: string, scale: number, maxAge: number, gravity: number): void {
+    const mat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.92,
+    });
+    const mesh = new THREE.Mesh(this.dropletGeo, mat);
+    mesh.position.copy(pos);
+    mesh.scale.setScalar(scale);
+    this.fxGroup.add(mesh);
+    this.fxParticles.push({ mesh, mat, vel, age: 0, maxAge, gravity });
   }
 
   public update(
@@ -290,8 +395,57 @@ export class FoxController {
     if (input.right) moveX += 1;
 
     const hasMove = moveX !== 0 || moveZ !== 0;
-    if (hasMove && this.isResting) {
-      this.isResting = false;
+
+    if (this.isResting) {
+      this.restedDuration += dt;
+      if (hasMove) {
+        this.wakeFromRest();
+      }
+    }
+
+    // Cancel playful idle emotes smoothly on movement or jump
+    if (hasMove || input.jumpHeld) {
+      if (this.tailChaseTimer > 0) this.tailChaseTimer = 0;
+      if (this.shakeTimer > 0) this.shakeTimer = 0;
+      if (input.sprint || input.jumpHeld) this.stretchTimer = 0;
+    }
+
+    // Advance mini-animation timers
+    if (this.stretchTimer > 0) this.stretchTimer = Math.max(0, this.stretchTimer - dt);
+    if (this.shakeTimer > 0) this.shakeTimer = Math.max(0, this.shakeTimer - dt);
+    if (this.tailChaseTimer > 0) this.tailChaseTimer = Math.max(0, this.tailChaseTimer - dt);
+
+    if (this.digTimer > 0) {
+      this.digTimer = Math.max(0, this.digTimer - dt);
+      this.digPuffAccumulator += dt;
+      if (this.digPuffAccumulator >= 0.065) {
+        this.digPuffAccumulator = 0;
+        const backX = -Math.sin(this.heading);
+        const backZ = -Math.cos(this.heading);
+        const sideX = Math.cos(this.heading);
+        const sideZ = -Math.sin(this.heading);
+        const surface = sampleSurfaceType(this.position.x, this.position.z, tideLevel);
+        const puffColor = surface === 'sand' || surface === 'gravel' ? '#d4c39c' : '#5e4c3a';
+        for (let k = 0; k < 2; k++) {
+          const side = (Math.random() - 0.5) * 0.45;
+          const p = new THREE.Vector3(
+            this.position.x + Math.sin(this.heading) * 0.42 + sideX * side,
+            this.position.y + 0.12,
+            this.position.z + Math.cos(this.heading) * 0.42 + sideZ * side,
+          );
+          const v = new THREE.Vector3(
+            backX * (1.8 + Math.random() * 1.4) + sideX * (Math.random() - 0.5) * 1.2,
+            2.1 + Math.random() * 1.3,
+            backZ * (1.8 + Math.random() * 1.4) + sideZ * (Math.random() - 0.5) * 1.2,
+          );
+          this.spawnFxParticle(p, v, puffColor, 1.35 + Math.random() * 0.6, 0.48, 9.5);
+        }
+      }
+      if (this.digTimer <= 0 && this.digCompleteCallback) {
+        const cb = this.digCompleteCallback;
+        this.digCompleteCallback = null;
+        cb();
+      }
     }
 
     // Rotate input by camera yaw
@@ -305,16 +459,55 @@ export class FoxController {
       wishZ /= wishLen;
     }
 
-    // Check shallow water wading
+    // Check shallow water wading & coat wetness
     const groundHere = sampleHeight(this.position.x, this.position.z);
     const waterDepth = Math.max(0, tideLevel - groundHere);
     const wadeFactor = waterDepth > 0.12 ? clamp(1 - waterDepth * 0.45, 0.55, 1) : 1;
 
-    this.isSprinting = hasMove && input.sprint && !this.isResting;
-    const targetSpeed = hasMove ? (this.isSprinting ? 14.0 : 7.4) * wadeFactor : 0;
+    if (waterDepth > 0.14 && this.isGrounded) {
+      this.wetness = Math.min(1, this.wetness + dt * 0.9);
+      this.dryWaitTimer = 0;
+    } else if (this.wetness > 0.35 && this.isGrounded && !this.isResting && this.digTimer <= 0 && this.tailChaseTimer <= 0) {
+      this.dryWaitTimer += dt;
+      const slowEnough = Math.hypot(this.velocity.x, this.velocity.z) < 1.8 && !hasMove;
+      if (slowEnough && this.dryWaitTimer > 0.65 && this.shakeTimer <= 0) {
+        // Automatic adorable water-shake dry!
+        this.shakeTimer = this.shakeDuration;
+        this.shakeDropAccumulator = 0;
+        this.wetness = 0;
+        this.dryWaitTimer = 0;
+        callbacks.onCoatShake?.();
+      }
+    }
+
+    // Emit sparkling water droplets during coat shake
+    if (this.shakeTimer > 0) {
+      this.shakeDropAccumulator += dt;
+      if (this.shakeDropAccumulator >= 0.045) {
+        this.shakeDropAccumulator = 0;
+        for (let k = 0; k < 3; k++) {
+          const a = Math.random() * Math.PI * 2;
+          const p = new THREE.Vector3(
+            this.position.x + Math.cos(a) * 0.28,
+            this.position.y + 0.45 + Math.random() * 0.3,
+            this.position.z + Math.sin(a) * 0.28,
+          );
+          const v = new THREE.Vector3(
+            Math.cos(a) * (2.2 + Math.random() * 1.8),
+            1.6 + Math.random() * 1.6,
+            Math.sin(a) * (2.2 + Math.random() * 1.8),
+          );
+          this.spawnFxParticle(p, v, '#c4f5ff', 0.9 + Math.random() * 0.5, 0.45, 8.8);
+        }
+      }
+    }
+
+    const movementLocked = this.digTimer > 0;
+    this.isSprinting = hasMove && input.sprint && !this.isResting && !movementLocked;
+    const targetSpeed = hasMove && !movementLocked ? (this.isSprinting ? 14.0 : 7.4) * wadeFactor : 0;
 
     // Pounce charge: hold Space briefly before release
-    if (this.isGrounded && !this.isResting) {
+    if (this.isGrounded && !this.isResting && !movementLocked) {
       if (input.jumpHeld) {
         this.pounceCharge = Math.min(0.38, this.pounceCharge + dt);
         this.isChargingPounce = this.pounceCharge > 0.09;
@@ -323,11 +516,11 @@ export class FoxController {
         const jumpVel = isPounce ? 11.6 : 8.4;
         this.velocity.y = jumpVel;
         if (isPounce) {
-          // Playful forward lunge on pounce
           const fx = Math.sin(this.heading);
           const fz = Math.cos(this.heading);
           this.velocity.x += fx * 4.4;
           this.velocity.z += fz * 4.4;
+          this.isPouncingAirborne = true;
         }
         this.isGrounded = false;
         this.pounceCharge = 0;
@@ -356,12 +549,10 @@ export class FoxController {
     const nextX = clamp(this.position.x + this.velocity.x * dt, -HALF_WORLD + 8, HALF_WORLD - 8);
     const nextZ = clamp(this.position.z + this.velocity.z * dt, -HALF_WORLD + 8, HALF_WORLD - 8);
 
-    // Prevent walking deeper into deep ocean (> 0.68m deep) — keeps Sunken Arch gated until tide recedes,
-    // while always allowing the fox to walk smoothly back up toward shallower water / dry shore.
+    // Prevent walking deeper into deep ocean (> 0.68m deep) — keeps Sunken Arch gated until tide recedes
     const nextGround = sampleHeight(nextX, nextZ);
     const goingTooDeep = tideLevel - nextGround > 0.68 && nextGround < groundHere && this.position.y <= tideLevel + 0.25;
     if (goingTooDeep) {
-      // Try sliding along X or Z independently toward shallower ground
       const altXGround = sampleHeight(nextX, this.position.z);
       const altZGround = sampleHeight(this.position.x, nextZ);
       if (tideLevel - altXGround <= 0.68 || altXGround >= groundHere) {
@@ -379,7 +570,7 @@ export class FoxController {
       this.position.z = nextZ;
     }
 
-    // Resolve lightweight circle colliders (boulders, tree trunks, driftwood logs, sea arch)
+    // Resolve lightweight circle colliders
     let supportY = sampleHeight(this.position.x, this.position.z);
     const foxRadius = 0.42;
 
@@ -406,18 +597,39 @@ export class FoxController {
       this.position.y = supportY;
       this.velocity.y = 0;
       this.isGrounded = true;
+      this.isPouncingAirborne = false;
     } else if (this.position.y - supportY < 0.18 && this.velocity.y <= 0) {
       this.position.y = supportY;
       this.velocity.y = 0;
       this.isGrounded = true;
+      this.isPouncingAirborne = false;
     } else {
       this.isGrounded = false;
     }
 
-    // Heading & turn rate (for banking + spring tail lag)
+    // Track stillness for butterfly nose-landing!
     const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+    if (
+      this.isGrounded &&
+      horizSpeed < 0.25 &&
+      !hasMove &&
+      this.digTimer <= 0 &&
+      this.tailChaseTimer <= 0 &&
+      this.shakeTimer <= 0 &&
+      this.yipAnimTimer <= 0
+    ) {
+      this.idleStillTime += dt;
+    } else {
+      this.idleStillTime = 0;
+    }
+
+    // Heading & turn rate (plus playful tail-chase spin!)
     let rawTurn = 0;
-    if (horizSpeed > 0.35 && hasMove) {
+    if (this.tailChaseTimer > 0) {
+      const spinSpeed = 9.8;
+      this.heading += spinSpeed * dt;
+      rawTurn = 1.5;
+    } else if (horizSpeed > 0.35 && hasMove && !movementLocked) {
       const targetHeading = Math.atan2(this.velocity.x, this.velocity.z);
       let diff = targetHeading - this.heading;
       while (diff > Math.PI) diff -= Math.PI * 2;
@@ -431,8 +643,14 @@ export class FoxController {
     this.root.position.copy(this.position);
     this.root.rotation.y = this.heading;
 
-    // 2. Procedural Body, Gait, Rest, Head Look-At & Spring-Tail Animation
+    // 2. Procedural Body, Gait, Rest, Expressive Mini-Animations, Head Look-At & Spring-Tail
     this.restBlend = lerp(this.restBlend, this.isResting ? 1 : 0, Math.min(1, dt * 5.0));
+
+    const stretchEnv = this.stretchTimer > 0 ? Math.sin((this.stretchTimer / this.stretchDuration) * Math.PI) : 0;
+    const shakeEnv = this.shakeTimer > 0 ? Math.sin((this.shakeTimer / this.shakeDuration) * Math.PI) : 0;
+    const shakeOsc = shakeEnv * Math.sin(time * 42);
+    const chaseEnv = this.tailChaseTimer > 0 ? Math.sin((this.tailChaseTimer / this.tailChaseDuration) * Math.PI) : 0;
+    const digEnv = this.digTimer > 0 ? Math.sin((this.digTimer / this.digDuration) * Math.PI) : 0;
 
     // Terrain slope pitch alignment
     const norm = sampleNormal(this.position.x, this.position.z);
@@ -445,22 +663,49 @@ export class FoxController {
     this.currentPitch = lerp(this.currentPitch, slopePitch, Math.min(1, dt * 9));
     this.currentBank = lerp(this.currentBank, -this.turnRate * (horizSpeed / 10) * 0.35, Math.min(1, dt * 10));
 
-    // Crouch on pounce charge or rest curl-up
     const crouchDrop = this.isChargingPounce ? this.pounceCharge * 0.42 : 0;
     const restDrop = this.restBlend * 0.34;
-    const bounce = this.isGrounded && horizSpeed > 0.5 ? Math.abs(Math.sin(this.gaitPhase)) * (this.isSprinting ? 0.14 : 0.07) : 0;
+    const stretchDrop = stretchEnv * 0.14;
+    const digDrop = digEnv * 0.15;
+    const chaseHop = chaseEnv * Math.abs(Math.sin(time * 16)) * 0.15;
+    const bounce =
+      this.isGrounded && horizSpeed > 0.5
+        ? Math.abs(Math.sin(this.gaitPhase)) * (this.isSprinting ? 0.14 : 0.07)
+        : 0;
 
-    this.bodyPivot.position.y = bounce - crouchDrop - restDrop;
-    this.bodyPivot.rotation.x = this.currentPitch * (1 - this.restBlend) + (this.isChargingPounce ? 0.18 : 0);
-    this.bodyPivot.rotation.z = this.currentBank * (1 - this.restBlend);
-    this.bodyPivot.rotation.y = this.restBlend * 0.32;
+    this.bodyPivot.position.y = bounce + chaseHop - crouchDrop - restDrop - stretchDrop - digDrop;
+    this.bodyPivot.rotation.x =
+      this.currentPitch * (1 - this.restBlend) +
+      (this.isChargingPounce ? 0.18 : 0) +
+      stretchEnv * 0.34 +
+      digEnv * 0.38;
+    this.bodyPivot.rotation.z = this.currentBank * (1 - this.restBlend) + shakeOsc * 0.38 + chaseEnv * 0.22;
+    this.bodyPivot.rotation.y = this.restBlend * 0.32 + chaseEnv * 0.28;
 
     // Legs & footsteps
-    if (this.isGrounded && horizSpeed > 0.35 && this.restBlend < 0.2) {
+    if (this.digTimer > 0) {
+      // Enthusiastic alternating front-paw scooping!
+      const digWave = Math.sin(time * 28);
+      this.legs.fl.rotation.x = -0.35 + digWave * 0.72;
+      this.legs.fr.rotation.x = -0.35 - digWave * 0.72;
+      this.legs.bl.rotation.x = 0.22;
+      this.legs.br.rotation.x = 0.22;
+    } else if (this.tailChaseTimer > 0) {
+      const s = Math.sin(time * 20) * 0.72;
+      this.legs.fl.rotation.x = s;
+      this.legs.br.rotation.x = s;
+      this.legs.fr.rotation.x = -s;
+      this.legs.bl.rotation.x = -s;
+    } else if (stretchEnv > 0.05) {
+      // Front paws extended forward in a cozy stretch
+      this.legs.fl.rotation.x = -0.78 * stretchEnv;
+      this.legs.fr.rotation.x = -0.78 * stretchEnv;
+      this.legs.bl.rotation.x = 0.28 * stretchEnv;
+      this.legs.br.rotation.x = 0.28 * stretchEnv;
+    } else if (this.isGrounded && horizSpeed > 0.35 && this.restBlend < 0.2) {
       const freq = this.isSprinting ? 13.5 : 9.2;
       this.gaitPhase += dt * freq * clamp(horizSpeed / 5.5, 0.6, 1.5);
 
-      // Footstep trigger twice per gait cycle
       const stepHalf = Math.floor(this.gaitPhase / Math.PI);
       if (stepHalf !== this.lastStepHalf) {
         this.lastStepHalf = stepHalf;
@@ -469,7 +714,6 @@ export class FoxController {
       }
 
       if (this.isSprinting) {
-        // Bounding gallop: front pair & back pair move together in phase
         const fSwing = Math.sin(this.gaitPhase) * 0.78;
         const bSwing = Math.sin(this.gaitPhase + Math.PI * 0.85) * 0.82;
         this.legs.fl.rotation.x = fSwing;
@@ -477,7 +721,6 @@ export class FoxController {
         this.legs.bl.rotation.x = bSwing;
         this.legs.br.rotation.x = bSwing * 0.92;
       } else {
-        // Light diagonal trot
         const s = Math.sin(this.gaitPhase) * 0.62;
         this.legs.fl.rotation.x = s;
         this.legs.br.rotation.x = s;
@@ -485,14 +728,12 @@ export class FoxController {
         this.legs.bl.rotation.x = -s;
       }
     } else if (!this.isGrounded) {
-      // Nimble mid-air leg tuck / stretch
       const airPose = clamp(this.velocity.y * 0.08, -0.5, 0.5);
       this.legs.fl.rotation.x = lerp(this.legs.fl.rotation.x, -0.55 - airPose * 0.4, dt * 10);
       this.legs.fr.rotation.x = lerp(this.legs.fr.rotation.x, -0.55 - airPose * 0.4, dt * 10);
       this.legs.bl.rotation.x = lerp(this.legs.bl.rotation.x, 0.55 + airPose * 0.4, dt * 10);
       this.legs.br.rotation.x = lerp(this.legs.br.rotation.x, 0.55 + airPose * 0.4, dt * 10);
     } else {
-      // Idle or curled rest
       const restLeg = this.restBlend * 1.15;
       this.legs.fl.rotation.x = lerp(this.legs.fl.rotation.x, -restLeg, dt * 8);
       this.legs.fr.rotation.x = lerp(this.legs.fr.rotation.x, -restLeg, dt * 8);
@@ -500,12 +741,23 @@ export class FoxController {
       this.legs.br.rotation.x = lerp(this.legs.br.rotation.x, restLeg, dt * 8);
     }
 
-    // Head Look-At (toward nearby shrines, birds, or active scent trail)
+    // Head Look-At + Emote Overrides
     let targetHeadYaw = 0;
     let targetHeadPitch = Math.sin(time * 1.8) * 0.03;
     if (this.restBlend > 0.5) {
       targetHeadYaw = -0.85;
       targetHeadPitch = 0.28;
+    } else if (this.tailChaseTimer > 0) {
+      // Look sharply back toward the fluffy tail!
+      targetHeadYaw = 0.92 * chaseEnv;
+      targetHeadPitch = 0.14;
+    } else if (this.digTimer > 0) {
+      targetHeadYaw = Math.sin(time * 18) * 0.16;
+      targetHeadPitch = 0.46;
+    } else if (stretchEnv > 0.05) {
+      // Cozy yawn-lift during morning stretch
+      targetHeadYaw = 0;
+      targetHeadPitch = -0.34 * stretchEnv;
     } else if (lookTarget) {
       const toTarget = lookTarget.clone().sub(this.position);
       const worldAngle = Math.atan2(toTarget.x, toTarget.z);
@@ -519,18 +771,25 @@ export class FoxController {
       }
     }
 
-    // Quick expressive upward head lift during Yip
     if (this.yipAnimTimer > 0) {
       targetHeadPitch -= Math.sin((this.yipAnimTimer / 0.32) * Math.PI) * 0.42;
     }
 
-    this.headLookYaw = lerp(this.headLookYaw, targetHeadYaw, Math.min(1, dt * 7));
-    this.headLookPitch = lerp(this.headLookPitch, targetHeadPitch, Math.min(1, dt * 7));
+    this.headLookYaw = lerp(this.headLookYaw, targetHeadYaw, Math.min(1, dt * 8));
+    this.headLookPitch = lerp(this.headLookPitch, targetHeadPitch, Math.min(1, dt * 8));
     this.headPivot.rotation.y = this.headLookYaw;
     this.headPivot.rotation.x = this.headLookPitch;
+    this.headPivot.rotation.z = shakeOsc * 0.55;
 
-    // Ears flatten slightly when sprinting, perk up when yipping or using Scent Vision
-    const earBack = this.isSprinting ? -0.52 : input.scentHeld || this.yipAnimTimer > 0 ? 0.14 : -0.05;
+    // Ears flatten slightly when sprinting, flop during water shake, perk up for yip/scent/stretch
+    const earBack =
+      this.shakeTimer > 0
+        ? -0.25 + shakeOsc * 0.35
+        : this.isSprinting
+          ? -0.52
+          : input.scentHeld || this.yipAnimTimer > 0 || stretchEnv > 0.1
+            ? 0.16
+            : -0.05;
     this.earLeft.rotation.x = lerp(this.earLeft.rotation.x, earBack, Math.min(1, dt * 10));
     this.earRight.rotation.x = lerp(this.earRight.rotation.x, earBack, Math.min(1, dt * 10));
 
@@ -543,19 +802,26 @@ export class FoxController {
       let targetPitch = 0.08;
 
       if (this.restBlend > 0.35) {
-        // Curl tail warmly around body
         targetYaw = -0.54 * this.restBlend;
         targetPitch = -0.04;
+      } else if (this.tailChaseTimer > 0) {
+        // Curve tail inward so the fox chases its own white tip!
+        targetYaw = 0.58 * chaseEnv;
+        targetPitch = 0.12;
+      } else if (this.shakeTimer > 0) {
+        targetYaw = Math.sin(time * 42 - i * 0.7) * (0.45 * shakeEnv);
+        targetPitch = 0.12;
+      } else if (stretchEnv > 0.1) {
+        // Happy high tail wag during morning stretch
+        targetYaw = Math.sin(time * 12 - i * 0.5) * 0.24 * stretchEnv;
+        targetPitch = 0.34 * stretchEnv;
       } else {
-        // Lag behind turns + gentle idle sway
         const idleSway = Math.sin(time * 2.4 - i * 0.55) * (0.09 + i * 0.025) * (1 - clamp(horizSpeed / 8, 0, 0.75));
         targetYaw = -this.turnRate * (0.22 + i * 0.11) + idleSway;
 
         if (!this.isGrounded) {
-          // Lift tail gracefully during jump/pounce
           targetPitch = clamp(0.24 - this.velocity.y * 0.025, -0.2, 0.42);
         } else if (this.isSprinting) {
-          // Stream straight back when sprinting
           targetPitch = -0.03 + Math.sin(this.gaitPhase - i * 0.4) * 0.04;
         } else {
           targetPitch = 0.12 - i * 0.03 + Math.sin(this.gaitPhase - i * 0.45) * 0.035 * clamp(horizSpeed / 5, 0, 1);
@@ -588,6 +854,23 @@ export class FoxController {
         const scale = 1 + t * 24;
         r.mesh.scale.set(scale, 1, scale);
         r.mat.opacity = (1 - t) * (1 - t) * 0.85;
+      }
+    }
+
+    // 4. Animate water droplets & dig dirt puffs
+    for (let i = this.fxParticles.length - 1; i >= 0; i--) {
+      const p = this.fxParticles[i];
+      p.age += dt;
+      if (p.age >= p.maxAge) {
+        this.fxGroup.remove(p.mesh);
+        p.mat.dispose();
+        this.fxParticles.splice(i, 1);
+      } else {
+        p.vel.y -= p.gravity * dt;
+        p.mesh.position.addScaledVector(p.vel, dt);
+        p.mesh.rotation.x += dt * 7;
+        p.mesh.rotation.y += dt * 6;
+        p.mat.opacity = (1 - p.age / p.maxAge) * 0.9;
       }
     }
   }
