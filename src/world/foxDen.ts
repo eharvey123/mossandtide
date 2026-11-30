@@ -53,14 +53,12 @@ export class FoxDenLandmark {
       flatShading: true,
     });
 
-    // 1. Sculpted hollow mossy den walls & overarching dome (open on South +Z side!)
-    // Ring of large earthy boulders around the perimeter from angle 0.22*PI to 1.78*PI
-    // (angle 0 = +Z south entrance, so leave [-0.24*PI, +0.24*PI] wide open!)
-    const wallCount = 13;
+    // 1. Sculpted hollow mossy den walls & overarching dome (sealed everywhere except the South +Z hole entrance!)
+    const wallCount = 16;
     const wallRadius = 7.4;
     for (let i = 0; i < wallCount; i++) {
       const t = i / (wallCount - 1);
-      const angle = 0.25 * Math.PI + t * 1.5 * Math.PI; // skips south doorway
+      const angle = 0.22 * Math.PI + t * 1.56 * Math.PI; // skips south doorway cleanly
       const wx = Math.sin(angle) * wallRadius;
       const wz = Math.cos(angle) * wallRadius;
 
@@ -75,49 +73,61 @@ export class FoxDenLandmark {
 
       // Thick emerald mossy cap hugging the outside and upper shoulder
       const mossCap = new THREE.Mesh(new THREE.DodecahedronGeometry(2.65, 0), mossMat);
-      mossCap.position.set(wx * 1.05, 3.05, wz * 1.05);
-      mossCap.scale.set(1.3, 0.72, 1.3);
+      mossCap.position.set(wx * 1.04, 3.1, wz * 1.04);
+      mossCap.scale.set(1.32, 0.58, 1.32);
       mossCap.rotation.set(0.2, angle, 0.15);
       mossCap.castShadow = true;
       mossCap.receiveShadow = true;
       root.add(mossCap);
 
-      // Collider for each burrow wall segment
+      // Solid overlapping perimeter wall collider (walkable on top so fox can leap onto the mound, zero side gaps!)
       terrain.addCollider({
         x: cx + wx,
         z: cz + wz,
-        radius: 2.35,
+        radius: 2.55,
         baseY: floorY - 1.5,
-        topY: floorY + 4.4,
-        walkableTop: false,
+        topY: floorY + 4.35,
+        walkableTop: true,
       });
     }
 
-    // 2. Arched overarching roof ribs curving inward around a sunlit oculus skylight
+    // 2. Solid Overarching Mossy Roof Dome (completely enclosed on top so the only way in is through the front hole!)
     const roofCount = 10;
     for (let i = 0; i < roofCount; i++) {
       const a = (i / roofCount) * Math.PI * 2;
-      // Leave slight height clearance over the front doorway arch
       const isFront = Math.cos(a) > 0.65;
-      const r = isFront ? 5.9 : 5.2;
+      const r = isFront ? 5.6 : 5.0;
       const rx = Math.sin(a) * r;
       const rz = Math.cos(a) * r;
-      const ry = isFront ? 4.45 : 4.55;
+      const ry = isFront ? 4.35 : 4.25;
 
-      const roofChunk = new THREE.Mesh(new THREE.DodecahedronGeometry(2.7, 0), mossMat);
+      const roofChunk = new THREE.Mesh(new THREE.DodecahedronGeometry(2.75, 0), mossMat);
       roofChunk.position.set(rx, ry, rz);
-      roofChunk.scale.set(1.45, 0.62, 1.45);
-      roofChunk.rotation.set(0.25 * Math.cos(a), a, -0.25 * Math.sin(a));
+      roofChunk.scale.set(1.48, 0.44, 1.48);
+      roofChunk.rotation.set(0.2 * Math.cos(a), a, -0.2 * Math.sin(a));
       roofChunk.castShadow = true;
       roofChunk.receiveShadow = true;
       root.add(roofChunk);
 
       // Warm dark-earth underside ceiling lining
       const innerCeiling = new THREE.Mesh(new THREE.DodecahedronGeometry(2.2, 0), earthMat);
-      innerCeiling.position.set(rx * 0.92, ry - 0.55, rz * 0.92);
-      innerCeiling.scale.set(1.3, 0.45, 1.3);
+      innerCeiling.position.set(rx * 0.92, ry - 0.52, rz * 0.92);
+      innerCeiling.scale.set(1.3, 0.42, 1.3);
       root.add(innerCeiling);
     }
+
+    // Lush central mossy crown closing the top of the dome seamlessly
+    const roofCrown = new THREE.Mesh(new THREE.DodecahedronGeometry(3.75, 0), mossMat);
+    roofCrown.position.set(0, 4.6, -0.2);
+    roofCrown.scale.set(1.38, 0.34, 1.38);
+    roofCrown.castShadow = true;
+    roofCrown.receiveShadow = true;
+    root.add(roofCrown);
+
+    const innerCrown = new THREE.Mesh(new THREE.DodecahedronGeometry(3.2, 0), earthMat);
+    innerCrown.position.set(0, 4.05, -0.2);
+    innerCrown.scale.set(1.3, 0.28, 1.3);
+    root.add(innerCrown);
 
     // 3. Welcoming Root-Framed Burrow Entryway Arch on the South (+Z) side
     const archSegments = 7;
@@ -136,14 +146,36 @@ export class FoxDenLandmark {
       root.add(knot);
     }
 
+    // Solid entrance jamb colliders framing the open hole doorway cleanly
+    for (const side of [-1, 1]) {
+      terrain.addCollider({
+        x: cx + side * 3.9,
+        z: cz + 7.35,
+        radius: 1.25,
+        baseY: floorY - 1.0,
+        topY: floorY + 4.15,
+        walkableTop: true,
+      });
+    }
+
     // Gnarled guardian tree growing right atop the north-west roof of the Fox Den
     const treeGroup = new THREE.Group();
-    treeGroup.position.set(-2.4, 4.3, -2.8);
+    treeGroup.position.set(-2.4, 4.8, -2.8);
     const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.88, 5.2, 7), barkMat);
     trunk.position.y = 2.4;
     trunk.rotation.z = 0.12;
     trunk.castShadow = true;
     treeGroup.add(trunk);
+
+    // Rooftop trunk collider (only collides when the fox is up on the den roof, never inside the chamber below!)
+    terrain.addCollider({
+      x: cx - 2.4,
+      z: cz - 2.8,
+      radius: 0.78,
+      baseY: floorY + 4.6,
+      topY: floorY + 12.0,
+      walkableTop: false,
+    });
 
     const pineMat = new THREE.MeshStandardMaterial({
       color: '#254c38',

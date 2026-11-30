@@ -349,7 +349,8 @@ export class ShrineAndScentSystem {
     // Guide toward the nearest undiscovered shrine, and once all shrines are awakened,
     // carry a warm hearth-scent trail leading home to The Fox Den!
     const targetShrine = this.getNearestUnawakenedShrine(foxPos);
-    const guidingToDen = !targetShrine && this.getAwakenedCount() >= this.shrines.length && !isInsideFoxDen(foxPos.x, foxPos.z);
+    const guidingToDen =
+      !targetShrine && this.getAwakenedCount() >= this.shrines.length && !isInsideFoxDen(foxPos.x, foxPos.z, foxPos.y);
 
     let scentTargetPos: THREE.Vector3 | null = null;
     if (targetShrine) {

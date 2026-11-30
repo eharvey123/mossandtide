@@ -1,6 +1,16 @@
 import * as THREE from 'three';
 import { clamp, lerp } from '../world/noise';
-import { HALF_WORLD, sampleHeight, sampleNormal, sampleSurfaceType, SPAWN_XZ, SurfaceType, TerrainSystem } from '../world/terrain';
+import {
+  FOX_DEN_XZ,
+  HALF_WORLD,
+  sampleFoxDenRoofY,
+  sampleHeight,
+  sampleNormal,
+  sampleSurfaceType,
+  SPAWN_XZ,
+  SurfaceType,
+  TerrainSystem,
+} from '../world/terrain';
 
 export interface FoxInputState {
   forward: boolean;
@@ -570,17 +580,18 @@ export class FoxController {
       this.position.z = nextZ;
     }
 
-    // Resolve lightweight circle colliders
+    // Resolve lightweight circle colliders (respecting baseY so rooftop props don't block the den chamber below)
     let supportY = sampleHeight(this.position.x, this.position.z);
     const foxRadius = 0.42;
 
     for (const c of terrain.colliders) {
+      if (this.position.y + 0.95 < c.baseY) continue;
       const dx = this.position.x - c.x;
       const dz = this.position.z - c.z;
       const distSq = dx * dx + dz * dz;
       const minDist = c.radius + foxRadius;
       if (distSq < minDist * minDist) {
-        if (c.walkableTop && this.position.y >= c.topY - 0.58) {
+        if (c.walkableTop && this.position.y >= c.topY - 0.68) {
           supportY = Math.max(supportY, c.topY);
         } else if (this.position.y < c.topY - 0.15) {
           const dist = Math.sqrt(distSq) || 0.001;
@@ -591,8 +602,28 @@ export class FoxController {
       }
     }
 
-    // Vertical ground clamping
+    // Solid walkable Fox Den roof dome & interior ceiling clamp:
+    // Jumping onto the den lands solidly on top of the mossy mound — the ONLY way inside is through the south hole entrance!
+    const denRoofY = sampleFoxDenRoofY(this.position.x, this.position.z);
+    let denCeilingY: number | null = null;
+    if (denRoofY !== null) {
+      const denFloorY = sampleHeight(FOX_DEN_XZ.x, FOX_DEN_XZ.z);
+      const interiorCeiling = denFloorY + 3.65;
+      if (this.position.y >= interiorCeiling - 0.2) {
+        // Above the interior chamber: solid walkable mossy roof surface (cannot fall through!)
+        supportY = Math.max(supportY, denRoofY);
+      } else {
+        // Inside the Fox Den chamber: prevent jumping up through the roof from below
+        denCeilingY = interiorCeiling - 0.85;
+      }
+    }
+
+    // Vertical ground & ceiling clamping
     this.position.y += this.velocity.y * dt;
+    if (denCeilingY !== null && this.position.y > denCeilingY) {
+      this.position.y = denCeilingY;
+      if (this.velocity.y > 0) this.velocity.y = 0;
+    }
     if (this.position.y <= supportY) {
       this.position.y = supportY;
       this.velocity.y = 0;

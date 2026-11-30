@@ -17,6 +17,7 @@ import { ShrineAndScentSystem } from './world/shrines';
 import {
   getZone,
   isInsideFoxDen,
+  sampleFoxDenRoofY,
   sampleHeight,
   SPAWN_XZ,
   TerrainSystem,
@@ -99,7 +100,7 @@ const hud = new HudController(
     fox.isResting = false;
     sound.init();
     sound.playDiscoveryCue();
-    currentZone = getZone(fox.position.x, fox.position.z);
+    currentZone = getZone(fox.position.x, fox.position.z, fox.position.y);
     visitedZones.add(currentZone);
     hud.showZoneBanner(ZONES[currentZone]);
   },
@@ -154,7 +155,7 @@ const foxCallbacks: FoxStepCallbacks = {
 const triggerYip = () => {
   if (!started) return;
   sound.init();
-  const insideDen = isInsideFoxDen(fox.position.x, fox.position.z);
+  const insideDen = isInsideFoxDen(fox.position.x, fox.position.z, fox.position.y);
 
   fox.triggerYip({
     ...foxCallbacks,
@@ -201,7 +202,7 @@ const triggerYip = () => {
 const triggerTreasureInteract = () => {
   if (!started) return;
   sound.init();
-  const insideDen = isInsideFoxDen(fox.position.x, fox.position.z);
+  const insideDen = isInsideFoxDen(fox.position.x, fox.position.z, fox.position.y);
   const res = cozyDetails.tryInteract(fox, insideDen, foxCallbacks, (dugName) => {
     sound.playTreasureSparkle(false);
     hud.updateTreasures(cozyDetails.getPlacedCount(), cozyDetails.treasures.length, dugName);
@@ -465,9 +466,9 @@ function animate(): void {
   }
 
   // Zone Detection & Contextual Interaction Prompts
-  const insideDen = isInsideFoxDen(fox.position.x, fox.position.z);
+  const insideDen = isInsideFoxDen(fox.position.x, fox.position.z, fox.position.y);
   if (started) {
-    const zone = getZone(fox.position.x, fox.position.z);
+    const zone = getZone(fox.position.x, fox.position.z, fox.position.y);
     if (zone !== currentZone) {
       currentZone = zone;
       hud.showZoneBanner(ZONES[zone]);
@@ -548,6 +549,11 @@ function animate(): void {
     if (insideDen) {
       const ceilingCap = foxDen.center.y + 3.25;
       if (desiredPos.y > ceilingCap) desiredPos.y = ceilingCap;
+    } else {
+      const camRoof = sampleFoxDenRoofY(desiredPos.x, desiredPos.z);
+      if (camRoof !== null && desiredPos.y < camRoof + 0.9) {
+        desiredPos.y = camRoof + 0.9;
+      }
     }
 
     const desiredTarget = new THREE.Vector3(

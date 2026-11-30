@@ -179,12 +179,32 @@ export function sampleNormal(x: number, z: number, out = new THREE.Vector3()): T
   return out.set(hL - hR, 2 * e, hD - hU).normalize();
 }
 
-export function isInsideFoxDen(x: number, z: number): boolean {
-  return Math.hypot(x - FOX_DEN_XZ.x, z - FOX_DEN_XZ.z) < FOX_DEN_RADIUS;
+export const FOX_DEN_ROOF_RADIUS = 8.8;
+
+/**
+ * Returns the walkable outer mossy roof height of the Fox Den dome if (x, z) is over the roof,
+ * or null outside the den footprint.
+ */
+export function sampleFoxDenRoofY(x: number, z: number): number | null {
+  const dx = x - FOX_DEN_XZ.x;
+  const dz = z - FOX_DEN_XZ.z;
+  const rSq = dx * dx + dz * dz;
+  if (rSq > FOX_DEN_ROOF_RADIUS * FOX_DEN_ROOF_RADIUS) return null;
+  const floorY = sampleHeight(FOX_DEN_XZ.x, FOX_DEN_XZ.z);
+  return floorY + 5.65 - 0.024 * rSq;
 }
 
-export function getZone(x: number, z: number): ZoneId {
-  if (isInsideFoxDen(x, z)) {
+export function isInsideFoxDen(x: number, z: number, y?: number): boolean {
+  if (Math.hypot(x - FOX_DEN_XZ.x, z - FOX_DEN_XZ.z) >= FOX_DEN_RADIUS) return false;
+  if (y !== undefined) {
+    const floorY = sampleHeight(FOX_DEN_XZ.x, FOX_DEN_XZ.z);
+    if (y > floorY + 3.5) return false; // Standing on top of the mossy den roof!
+  }
+  return true;
+}
+
+export function getZone(x: number, z: number, y?: number): ZoneId {
+  if (isInsideFoxDen(x, z, y)) {
     return 'den';
   }
   if (z < -104 && Math.abs(x - 24) < 68) {
