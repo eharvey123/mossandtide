@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+    <title>Moss &amp; Tide</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,600;1,400&family=Inter:wght@300;400;500&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <canvas id="game-canvas" aria-label="Moss and Tide 3D World"></canvas>
+
+    <!-- Frameless Title Screen -->
+    <div id="title-overlay" class="overlay visible">
+      <div class="title-content">
+        <p class="title-eyebrow">A Coastal Exploration</p>
+        <h1 class="title-heading">Moss &amp; Tide</h1>
+        <p class="title-subtitle">
+          Follow windborne scents, awaken dormant spirits, and watch the tide reveal the headland.
+        </p>
+        <button id="start-btn" class="start-btn" type="button">Begin Journey</button>
+      </div>
+    </div>
+
+    <!-- Minimal In-Game HUD -->
+    <div id="hud" class="hud hidden" aria-live="polite">
+      <div class="hud-top-left">
+        <div class="shrine-tracker" title="Awakened Shrines">
+          <span class="shrine-dot" data-shrine="0"></span>
+          <span class="shrine-dot" data-shrine="1"></span>
+          <span class="shrine-dot" data-shrine="2"></span>
+          <span class="shrine-dot" data-shrine="3"></span>
+        </div>
+        <span id="shrine-label" class="shrine-label">0 / 4 Shrines Awakened</span>
+      </div>
+
+      <div class="hud-top-right">
+        <button id="mute-btn" class="icon-btn" type="button" title="Toggle Audio (M)" aria-label="Toggle Audio">
+          <span id="mute-icon">♪</span>
+        </button>
+        <button id="help-btn" class="icon-btn" type="button" title="Toggle Controls (H)" aria-label="Toggle Controls">
+          ?
+        </button>
+      </div>
+
+      <div id="zone-banner" class="zone-banner">
+        <div id="zone-name" class="zone-name">Driftwood Cove</div>
+        <div id="zone-sub" class="zone-sub">Pebble shores and quiet tide pools</div>
+      </div>
+
+      <div id="toast" class="toast"></div>
+
+      <div id="prompt-pill" class="prompt-pill"></div>
+
+      <div id="controls-panel" class="controls-panel">
+        <div class="control-row"><kbd>WASD</kbd><span>Trot</span></div>
+        <div class="control-row"><kbd>Shift</kbd><span>Sprint</span></div>
+        <div class="control-row"><kbd>Space</kbd><span>Jump / Hold to Pounce</span></div>
+        <div class="control-row"><kbd>E</kbd> / <kbd>RMB</kbd><span>Scent Vision</span></div>
+        <div class="control-row"><kbd>F</kbd> / <kbd>LMB</kbd><span>Yip / Bark</span></div>
+        <div class="control-row"><kbd>C</kbd><span>Curl Up &amp; Rest</span></div>
+        <div class="control-row"><kbd>Drag</kbd><span>Orbit Camera</span></div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

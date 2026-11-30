@@ -1,0 +1,14 @@
+# Dependencies
+node_modules/
+
+# Production build & GitLab Pages output
+dist/
+public/
+
+# Logs & OS files
+*.log
+.DS_Store
+
+# Environment files
+.env
+.env.*
