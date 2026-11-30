@@ -92,7 +92,7 @@ export class AtmosphereSystem {
   private progress = 0;
   private scentBlend = 0;
 
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Scene, mobile = false) {
     this.fog = new THREE.FogExp2(PRESETS[0].fogColor.getHex(), PRESETS[0].fogDensity);
     scene.fog = this.fog;
 
@@ -105,7 +105,8 @@ export class AtmosphereSystem {
 
     this.sunLight = new THREE.DirectionalLight(PRESETS[0].sunColor, PRESETS[0].sunIntensity);
     this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    const shadowSize = mobile ? 1024 : 2048;
+    this.sunLight.shadow.mapSize.set(shadowSize, shadowSize);
     this.sunLight.shadow.camera.near = 10;
     this.sunLight.shadow.camera.far = 360;
     const d = 110;

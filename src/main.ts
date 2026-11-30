@@ -8,6 +8,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { SoundEngine } from './audio/sound';
 import { FoxController, FoxInputState, FoxStepCallbacks } from './player/fox';
 import { HudController } from './ui/hud';
+import { TouchControls } from './ui/touchControls';
 import { AtmosphereSystem } from './world/atmosphere';
 import { CozyDetailsSystem } from './world/cozyDetails';
 import { WorldEnvironment } from './world/foliage';
@@ -28,14 +29,19 @@ import {
 import { StylizedWater } from './world/water';
 import { WildlifeSystem } from './world/wildlife';
 
+// Detect mobile/touch form factor to tune GPU budget and controls
+const isMobile =
+  window.matchMedia('(pointer: coarse)').matches ||
+  (navigator.maxTouchPoints > 0 && window.innerWidth <= 1024);
+
 // 1. Renderer & Scene Setup
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const renderer = new THREE.WebGLRenderer({
   canvas,
-  antialias: true,
+  antialias: !isMobile,
   powerPreference: 'high-performance',
 });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, isMobile ? 1.5 : 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -43,7 +49,12 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerHeight, 0.2, 920);
+const camera = new THREE.PerspectiveCamera(
+  isMobile ? 62 : 56,
+  window.innerWidth / window.innerHeight,
+  0.2,
+  920,
+);
 
 // Selective Bloom + ACES Output Pass
 const composer = new EffectComposer(renderer);
@@ -58,14 +69,14 @@ composer.addPass(bloomPass);
 composer.addPass(new OutputPass());
 
 // 2. Build 500x500m World Systems
-const terrain = new TerrainSystem();
+const terrain = new TerrainSystem(isMobile);
 scene.add(terrain.mesh);
 
 let currentTide = TIDE_LEVELS[0];
 const water = new StylizedWater(terrain.heightTexture, currentTide);
 scene.add(water.mesh);
 
-const atmosphere = new AtmosphereSystem(scene);
+const atmosphere = new AtmosphereSystem(scene, isMobile);
 
 const shrines = new ShrineAndScentSystem(terrain);
 scene.add(shrines.group);
@@ -73,7 +84,7 @@ scene.add(shrines.group);
 const foxDen = new FoxDenLandmark(terrain);
 scene.add(foxDen.group);
 
-const worldEnv = new WorldEnvironment(terrain, shrines.getPositions());
+const worldEnv = new WorldEnvironment(terrain, shrines.getPositions(), isMobile);
 scene.add(worldEnv.group);
 
 const wildlife = new WildlifeSystem();
@@ -112,8 +123,8 @@ const hud = new HudController(
   },
 );
 
-// 4. Input Handling
-const input: FoxInputState = {
+// 4. Input Handling (Keyboard + Mouse + Mobile Multi-Touch)
+const keyboardInput: FoxInputState = {
   forward: false,
   backward: false,
   left: false,
@@ -123,10 +134,12 @@ const input: FoxInputState = {
   scentHeld: false,
 };
 
+let touchJumpHeld = false;
+
 let cameraYaw = fox.heading + Math.PI;
 let cameraPitch = 0.28;
-let cameraDistance = 7.6;
-let isDragging = false;
+let cameraDistance = isMobile ? 8.2 : 7.6;
+let isMouseDragging = false;
 let dragMoved = 0;
 let lastPointerX = 0;
 let lastPointerY = 0;
@@ -230,6 +243,47 @@ const triggerTreasureInteract = () => {
   }
 };
 
+// Mobile / Touch Controls (virtual analog joystick + action cluster + pinch zoom)
+const touchControls = new TouchControls(canvas, {
+  onFirstTouch: () => {
+    sound.init();
+  },
+  onJumpChange: (held) => {
+    touchJumpHeld = held;
+  },
+  onYip: () => {
+    triggerYip();
+  },
+  onScentToggle: (active) => {
+    if (started && active && !scentCuePlayed) {
+      scentCuePlayed = true;
+      sound.playDiscoveryCue();
+    }
+  },
+  onDig: () => {
+    triggerTreasureInteract();
+  },
+  onRest: () => {
+    if (started) fox.toggleRest();
+  },
+  onSpin: () => {
+    if (started) {
+      sound.init();
+      fox.triggerTailChase(foxCallbacks);
+    }
+  },
+  onOrbit: (dx, dy) => {
+    if (!started) return;
+    cameraYaw -= dx * 0.0068;
+    cameraPitch = clamp(cameraPitch + dy * 0.0052, 0.06, 1.12);
+    userOrbitIdleTime = 0;
+  },
+  onPinchZoom: (deltaDist) => {
+    if (!started) return;
+    cameraDistance = clamp(cameraDistance + deltaDist * 0.028, 4.4, 14.5);
+  },
+});
+
 window.addEventListener('keydown', (e) => {
   if (
     e.repeat &&
@@ -245,30 +299,30 @@ window.addEventListener('keydown', (e) => {
   switch (e.code) {
     case 'KeyW':
     case 'ArrowUp':
-      input.forward = true;
+      keyboardInput.forward = true;
       break;
     case 'KeyS':
     case 'ArrowDown':
-      input.backward = true;
+      keyboardInput.backward = true;
       break;
     case 'KeyA':
     case 'ArrowLeft':
-      input.left = true;
+      keyboardInput.left = true;
       break;
     case 'KeyD':
     case 'ArrowRight':
-      input.right = true;
+      keyboardInput.right = true;
       break;
     case 'ShiftLeft':
     case 'ShiftRight':
-      input.sprint = true;
+      keyboardInput.sprint = true;
       break;
     case 'Space':
       if (started) e.preventDefault();
-      input.jumpHeld = true;
+      keyboardInput.jumpHeld = true;
       break;
     case 'KeyE':
-      input.scentHeld = true;
+      keyboardInput.scentHeld = true;
       if (started && !scentCuePlayed) {
         scentCuePlayed = true;
         sound.playDiscoveryCue();
@@ -306,44 +360,45 @@ window.addEventListener('keyup', (e) => {
   switch (e.code) {
     case 'KeyW':
     case 'ArrowUp':
-      input.forward = false;
+      keyboardInput.forward = false;
       break;
     case 'KeyS':
     case 'ArrowDown':
-      input.backward = false;
+      keyboardInput.backward = false;
       break;
     case 'KeyA':
     case 'ArrowLeft':
-      input.left = false;
+      keyboardInput.left = false;
       break;
     case 'KeyD':
     case 'ArrowRight':
-      input.right = false;
+      keyboardInput.right = false;
       break;
     case 'ShiftLeft':
     case 'ShiftRight':
-      input.sprint = false;
+      keyboardInput.sprint = false;
       break;
     case 'Space':
-      input.jumpHeld = false;
+      keyboardInput.jumpHeld = false;
       break;
     case 'KeyE':
-      input.scentHeld = false;
+      keyboardInput.scentHeld = false;
       break;
   }
 });
 
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
+// Desktop Mouse Orbit / Right-Click Scent / Quick-Click Yip (touch handled cleanly by TouchControls)
 canvas.addEventListener('pointerdown', (e) => {
-  if (!started) return;
+  if (!started || e.pointerType === 'touch') return;
   sound.init();
   if (e.button === 2) {
-    input.scentHeld = true;
+    keyboardInput.scentHeld = true;
     return;
   }
   if (e.button === 0) {
-    isDragging = true;
+    isMouseDragging = true;
     dragMoved = 0;
     lastPointerX = e.clientX;
     lastPointerY = e.clientY;
@@ -351,14 +406,14 @@ canvas.addEventListener('pointerdown', (e) => {
 });
 
 window.addEventListener('pointermove', (e) => {
-  if (!started) return;
+  if (!started || e.pointerType === 'touch') return;
   if (document.pointerLockElement === canvas) {
     cameraYaw -= e.movementX * 0.0038;
     cameraPitch = clamp(cameraPitch + e.movementY * 0.0032, 0.05, 1.12);
     userOrbitIdleTime = 0;
     return;
   }
-  if (!isDragging) return;
+  if (!isMouseDragging) return;
   const dx = e.clientX - lastPointerX;
   const dy = e.clientY - lastPointerY;
   lastPointerX = e.clientX;
@@ -371,12 +426,13 @@ window.addEventListener('pointermove', (e) => {
 });
 
 window.addEventListener('pointerup', (e) => {
+  if (e.pointerType === 'touch') return;
   if (e.button === 2) {
-    input.scentHeld = false;
+    keyboardInput.scentHeld = false;
     return;
   }
-  if (e.button === 0 && isDragging) {
-    isDragging = false;
+  if (e.button === 0 && isMouseDragging) {
+    isMouseDragging = false;
     if (started && dragMoved < 7) {
       triggerYip();
     }
@@ -392,14 +448,19 @@ canvas.addEventListener(
   { passive: true },
 );
 
-window.addEventListener('resize', () => {
+const handleResize = () => {
   const w = window.innerWidth;
   const h = window.innerHeight;
   camera.aspect = w / h;
+  camera.fov = w < h ? 65 : isMobile ? 60 : 56;
   camera.updateProjectionMatrix();
   renderer.setSize(w, h);
   composer.setSize(w, h);
-});
+};
+
+window.addEventListener('resize', handleResize);
+window.addEventListener('orientationchange', () => window.setTimeout(handleResize, 120));
+handleResize();
 
 // 5. Main Game Loop (60 FPS target)
 const clock = new THREE.Clock();
@@ -407,18 +468,41 @@ let elapsed = 0;
 const smoothCamPos = new THREE.Vector3(SPAWN_XZ.x - 18, 16, SPAWN_XZ.z + 24);
 const smoothCamTarget = new THREE.Vector3(SPAWN_XZ.x + 12, 5, SPAWN_XZ.z - 16);
 
+const combinedInput: FoxInputState = {
+  forward: false,
+  backward: false,
+  left: false,
+  right: false,
+  sprint: false,
+  jumpHeld: false,
+  scentHeld: false,
+  analogX: 0,
+  analogZ: 0,
+};
+
 function animate(): void {
   requestAnimationFrame(animate);
 
   const dt = Math.min(clock.getDelta(), 0.05);
   elapsed += dt;
 
+  // Merge keyboard + mobile touch inputs
+  combinedInput.forward = keyboardInput.forward;
+  combinedInput.backward = keyboardInput.backward;
+  combinedInput.left = keyboardInput.left;
+  combinedInput.right = keyboardInput.right;
+  combinedInput.sprint = keyboardInput.sprint || touchControls.sprint;
+  combinedInput.jumpHeld = keyboardInput.jumpHeld || touchJumpHeld;
+  combinedInput.scentHeld = keyboardInput.scentHeld || touchControls.scentToggled;
+  combinedInput.analogX = touchControls.analogX;
+  combinedInput.analogZ = touchControls.analogZ;
+
   const awakenedCount = shrines.getAwakenedCount();
   const targetTide = TIDE_LEVELS[awakenedCount];
   currentTide = lerp(currentTide, targetTide, Math.min(1, dt * 0.45));
 
   // Update Shrines & Scent Vision
-  const scentLeadPoint = shrines.update(dt, elapsed, fox.position, started && input.scentHeld);
+  const scentLeadPoint = shrines.update(dt, elapsed, fox.position, started && combinedInput.scentHeld);
 
   // Update Fox Den glow, Wildlife (with Baby Fox Parade!), Butterflies, Leaf Piles & Treasures
   foxDen.update(elapsed);
@@ -451,7 +535,7 @@ function animate(): void {
 
   // Update Fox Physics & Procedural Animation
   if (started) {
-    fox.update(dt, elapsed, input, cameraYaw, terrain, currentTide, lookTarget, foxCallbacks);
+    fox.update(dt, elapsed, combinedInput, cameraYaw, terrain, currentTide, lookTarget, foxCallbacks);
   } else {
     fox.update(
       dt,
@@ -467,6 +551,8 @@ function animate(): void {
 
   // Zone Detection & Contextual Interaction Prompts
   const insideDen = isInsideFoxDen(fox.position.x, fox.position.z, fox.position.y);
+  const isTouch = touchControls.isTouchDevice;
+
   if (started) {
     const zone = getZone(fox.position.x, fox.position.z, fox.position.y);
     if (zone !== currentZone) {
@@ -476,26 +562,37 @@ function animate(): void {
         visitedZones.add(zone);
         sound.playDiscoveryCue();
         if (zone === 'den') {
-          hud.showToast('You found the Fox Den — bring treasures here or press C to rest.');
+          hud.showToast(
+            isTouch
+              ? 'You found the Fox Den — bring treasures here or tap Rest to curl up.'
+              : 'You found the Fox Den — bring treasures here or press C to rest.',
+          );
         }
       }
     }
     sound.updateAmbient(zone, fox.position.y - currentTide);
 
-    const treasurePrompt = cozyDetails.getPrompt(fox.position, insideDen);
+    // Update mobile contextual button states (Dig/Take/Place highlight + Rest active glow)
+    touchControls.updateContextualButtons(fox.isResting, cozyDetails.getInteractionContext(fox.position, insideDen));
+
+    const treasurePrompt = cozyDetails.getPrompt(fox.position, insideDen, isTouch);
     const nearDormant = shrines.getNearestShrine(fox.position, 9.5);
     if (treasurePrompt) {
       hud.setPrompt(treasurePrompt);
     } else if (nearDormant && !nearDormant.awakened) {
-      hud.setPrompt('Press F or Click to Yip and awaken the spirit');
+      hud.setPrompt(isTouch ? 'Tap Yip to awaken the spirit' : 'Press F or Click to Yip and awaken the spirit');
     } else if (insideDen && !fox.isResting) {
       hud.setPrompt(
-        wildlife.getParadeCount() > 0
-          ? 'Press C to nap with the kits — or F to let them play home'
-          : 'Press C to curl up in the Fox Den — or F to yip with the kits',
+        isTouch
+          ? wildlife.getParadeCount() > 0
+            ? 'Tap Rest to nap with the kits — or Yip to let them play home'
+            : 'Tap Rest to curl up in the Fox Den — or Yip with the kits'
+          : wildlife.getParadeCount() > 0
+            ? 'Press C to nap with the kits — or F to let them play home'
+            : 'Press C to curl up in the Fox Den — or F to yip with the kits',
       );
-    } else if (awakenedCount === 0 && elapsed < 14 && !input.scentHeld) {
-      hud.setPrompt('Hold E or Right-Click for Scent Vision');
+    } else if (awakenedCount === 0 && elapsed < 14 && !combinedInput.scentHeld) {
+      hud.setPrompt(isTouch ? 'Tap Scent to follow the windborne trail' : 'Hold E or Right-Click for Scent Vision');
     } else {
       hud.setPrompt(null);
     }
@@ -520,7 +617,7 @@ function animate(): void {
     if (fox.isResting) {
       cameraYaw += dt * 0.22;
       cameraPitch = lerp(cameraPitch, insideDen ? 0.18 : 0.24, Math.min(1, dt * 2.5));
-    } else if (!isDragging && userOrbitIdleTime > 1.8) {
+    } else if (!isMouseDragging && userOrbitIdleTime > 1.8) {
       const speed = Math.hypot(fox.velocity.x, fox.velocity.z);
       if (speed > 1.5) {
         const behindYaw = fox.heading + Math.PI;
@@ -570,7 +667,15 @@ function animate(): void {
 
   // Update Atmosphere, Water & Foliage Shaders
   const dayProgress = awakenedCount / 4;
-  atmosphere.update(dt, elapsed, dayProgress, started && input.scentHeld, water, camera.position, fox.position);
+  atmosphere.update(
+    dt,
+    elapsed,
+    dayProgress,
+    started && combinedInput.scentHeld,
+    water,
+    camera.position,
+    fox.position,
+  );
   water.update(dt, currentTide);
   worldEnv.update(dt, elapsed, fox.position, atmosphere.fog.color, atmosphere.fog.density, dayProgress);
 

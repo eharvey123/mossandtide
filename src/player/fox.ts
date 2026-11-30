@@ -20,6 +20,8 @@ export interface FoxInputState {
   sprint: boolean;
   jumpHeld: boolean;
   scentHeld: boolean;
+  analogX?: number;
+  analogZ?: number;
 }
 
 export interface FoxStepCallbacks {
@@ -396,15 +398,17 @@ export class FoxController {
     this.yipCooldown = Math.max(0, this.yipCooldown - dt);
     this.yipAnimTimer = Math.max(0, this.yipAnimTimer - dt);
 
-    // 1. Movement input relative to camera yaw
-    let moveX = 0;
-    let moveZ = 0;
+    // 1. Movement input relative to camera yaw (supports both keyboard WASD and analog touch joystick)
+    let moveX = input.analogX ?? 0;
+    let moveZ = input.analogZ ?? 0;
     if (input.forward) moveZ -= 1;
     if (input.backward) moveZ += 1;
     if (input.left) moveX -= 1;
     if (input.right) moveX += 1;
 
-    const hasMove = moveX !== 0 || moveZ !== 0;
+    const rawMag = Math.hypot(moveX, moveZ);
+    const hasMove = rawMag > 0.08;
+    const analogThrottle = clamp(rawMag, 0, 1);
 
     if (this.isResting) {
       this.restedDuration += dt;
@@ -514,7 +518,8 @@ export class FoxController {
 
     const movementLocked = this.digTimer > 0;
     this.isSprinting = hasMove && input.sprint && !this.isResting && !movementLocked;
-    const targetSpeed = hasMove && !movementLocked ? (this.isSprinting ? 14.0 : 7.4) * wadeFactor : 0;
+    const baseSpeed = this.isSprinting ? 14.0 : 7.4 * Math.max(0.45, analogThrottle);
+    const targetSpeed = hasMove && !movementLocked ? baseSpeed * wadeFactor : 0;
 
     // Pounce charge: hold Space briefly before release
     if (this.isGrounded && !this.isResting && !movementLocked) {

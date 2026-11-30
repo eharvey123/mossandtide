@@ -510,10 +510,33 @@ export class CozyDetailsSystem {
     return this.carriedTreasure ? this.carriedTreasure.name : null;
   }
 
-  public getPrompt(foxPos: THREE.Vector3, insideDen: boolean): string | null {
+  public getInteractionContext(
+    foxPos: THREE.Vector3,
+    insideDen: boolean,
+  ): 'dig' | 'pickup' | 'place' | 'drop' | 'none' {
+    if (this.carriedTreasure) {
+      return insideDen ? 'place' : 'drop';
+    }
+    let bestKind: 'dig' | 'pickup' | 'none' = 'none';
+    let bestDist = 3.6;
+    for (const t of this.treasures) {
+      if (t.state === 'buried' || t.state === 'dropped') {
+        const d = t.pos.distanceTo(foxPos);
+        if (d < bestDist) {
+          bestDist = d;
+          bestKind = t.state === 'buried' ? 'dig' : 'pickup';
+        }
+      }
+    }
+    return bestKind;
+  }
+
+  public getPrompt(foxPos: THREE.Vector3, insideDen: boolean, isTouch = false): string | null {
     if (this.carriedTreasure) {
       if (insideDen) {
-        return `Press G to place ${this.carriedTreasure.name} in the Fox Den`;
+        return isTouch
+          ? `Tap Place to put ${this.carriedTreasure.name} in the Fox Den`
+          : `Press G to place ${this.carriedTreasure.name} in the Fox Den`;
       }
       return null;
     }
@@ -538,8 +561,12 @@ export class CozyDetailsSystem {
       }
     }
 
-    if (closestBuried) return 'Press G to dig up the buried treasure';
-    if (closestDropped) return `Press G to carry ${closestDropped.name}`;
+    if (closestBuried) {
+      return isTouch ? 'Tap Dig to unearth the buried treasure' : 'Press G to dig up the buried treasure';
+    }
+    if (closestDropped) {
+      return isTouch ? `Tap Take to carry ${closestDropped.name}` : `Press G to carry ${closestDropped.name}`;
+    }
     return null;
   }
 

@@ -2,7 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#142229" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>Moss &amp; Tide</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -42,10 +45,10 @@
 
       <div class="hud-top-right">
         <button id="mute-btn" class="icon-btn" type="button" title="Toggle Audio (M)" aria-label="Toggle Audio">
-          <span id="mute-icon">♪</span>
+          <span id="mute-icon" aria-hidden="true">♪</span>
         </button>
         <button id="help-btn" class="icon-btn" type="button" title="Toggle Controls (H)" aria-label="Toggle Controls">
-          ?
+          <span aria-hidden="true">?</span>
         </button>
       </div>
 
@@ -58,6 +61,7 @@
 
       <div id="prompt-pill" class="prompt-pill"></div>
 
+      <!-- Desktop Keyboard Legend -->
       <div id="controls-panel" class="controls-panel">
         <div class="control-row"><kbd>WASD</kbd><span>Trot</span></div>
         <div class="control-row"><kbd>Shift</kbd><span>Sprint</span></div>
@@ -68,6 +72,39 @@
         <div class="control-row"><kbd>Q</kbd><span>Tail-Chase Spin</span></div>
         <div class="control-row"><kbd>C</kbd><span>Curl Up &amp; Rest</span></div>
         <div class="control-row"><kbd>Drag</kbd><span>Orbit Camera</span></div>
+      </div>
+
+      <!-- Mobile / Touch Virtual Controls -->
+      <div id="touch-controls" class="touch-controls" aria-label="Touch Game Controls">
+        <div id="touch-joystick" class="touch-joystick" role="application" aria-label="Move Joystick">
+          <div class="joystick-ring"></div>
+          <div id="joystick-knob" class="joystick-knob"></div>
+        </div>
+
+        <div class="touch-actions">
+          <div class="touch-row-secondary">
+            <button id="btn-spin" class="touch-btn touch-btn-sm" type="button" aria-label="Tail-Chase Spin">
+              <span class="touch-btn-label">Spin</span>
+            </button>
+            <button id="btn-rest" class="touch-btn touch-btn-sm" type="button" aria-label="Curl Up and Rest">
+              <span class="touch-btn-label">Rest</span>
+            </button>
+            <button id="btn-dig" class="touch-btn touch-btn-sm" type="button" aria-label="Dig or Carry Treasure">
+              <span id="btn-dig-label" class="touch-btn-label">Dig</span>
+            </button>
+          </div>
+          <div class="touch-row-primary">
+            <button id="btn-scent" class="touch-btn touch-btn-md" type="button" aria-label="Toggle Scent Vision" aria-pressed="false">
+              <span class="touch-btn-label">Scent</span>
+            </button>
+            <button id="btn-yip" class="touch-btn touch-btn-md" type="button" aria-label="Yip or Call Fox Kits">
+              <span class="touch-btn-label">Yip</span>
+            </button>
+            <button id="btn-jump" class="touch-btn touch-btn-lg" type="button" aria-label="Jump or Hold to Pounce">
+              <span class="touch-btn-label">Jump</span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
 

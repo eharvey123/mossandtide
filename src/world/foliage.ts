@@ -16,7 +16,7 @@ export class WorldEnvironment {
   private readonly fireflies: THREE.Points;
   private readonly fireflyBasePos: Float32Array;
 
-  constructor(terrain: TerrainSystem, shrinePositions: THREE.Vector3[]) {
+  constructor(terrain: TerrainSystem, shrinePositions: THREE.Vector3[], mobile = false) {
     const rand = mulberry32(42019);
 
     this.grassUniforms = {
@@ -45,7 +45,7 @@ export class WorldEnvironment {
     this.buildBoulders(terrain, rand, isProtectedSpot);
     this.buildDriftwoodAndLogs(terrain);
     this.buildFerns(rand, isProtectedSpot);
-    this.buildInstancedWindGrass(rand, isProtectedSpot);
+    this.buildInstancedWindGrass(rand, isProtectedSpot, mobile ? 12000 : 28000);
 
     const { points, basePos } = this.buildFireflies(rand, shrinePositions);
     this.fireflies = points;
@@ -444,6 +444,7 @@ export class WorldEnvironment {
   private buildInstancedWindGrass(
     rand: () => number,
     isProtectedSpot: (x: number, z: number, shrineDist?: number, denDist?: number) => boolean,
+    maxBlades: number,
   ): void {
     const bladeGeo = new THREE.PlaneGeometry(0.16, 0.9, 1, 3);
     bladeGeo.translate(0, 0.45, 0);
@@ -456,7 +457,6 @@ export class WorldEnvironment {
     }
     bladeGeo.computeVertexNormals();
 
-    const maxBlades = 28000;
     const offsets: { x: number; y: number; z: number; scale: number; rot: number; tint: number }[] = [];
     const norm = new THREE.Vector3();
 

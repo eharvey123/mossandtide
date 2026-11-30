@@ -16,8 +16,10 @@ Roam a quiet, misty 500m × 500m coastal headland as a nimble fox—following wi
 | Dig / Carry / Place Den Treasure | `G` |
 | Playful Tail-Chase Spin | `Q` |
 | Rest / Curl Up (Stretch on wake!) | `C` |
-| Orbit / Zoom Camera | Mouse Drag / Scroll Wheel |
+| Orbit / Zoom Camera | Mouse Drag / Scroll Wheel (or 1-finger drag / 2-finger pinch on touch) |
 | Mute / Controls Help | `M` / `H` |
+
+On phones and tablets, an on-screen analog joystick (push to the outer ring to sprint) and touch action buttons (`Jump`, `Yip`, `Scent`, `Dig`, `Rest`, `Spin`) appear automatically.
 
 ## Run Locally
 

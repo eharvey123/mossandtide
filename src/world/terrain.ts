@@ -239,8 +239,8 @@ export class TerrainSystem {
   public readonly colliders: CircleCollider[] = [];
   private readonly geometry: THREE.PlaneGeometry;
 
-  constructor() {
-    const segments = 220;
+  constructor(mobile = false) {
+    const segments = mobile ? 160 : 220;
     this.geometry = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE, segments, segments);
     this.geometry.rotateX(-Math.PI / 2);
 
@@ -320,8 +320,8 @@ export class TerrainSystem {
     this.mesh.receiveShadow = true;
     this.mesh.castShadow = true;
 
-    // Bake 512x512 heightmap texture for crisp real-time shoreline foam across 500x500m
-    this.heightTexture = this.bakeHeightTexture(512);
+    // Bake heightmap texture for crisp real-time shoreline foam across 500x500m
+    this.heightTexture = this.bakeHeightTexture(mobile ? 256 : 512);
   }
 
   private bakeHeightTexture(size: number): THREE.DataTexture {
