@@ -73,6 +73,7 @@ interface PuffinAgent {
   rightWing: THREE.Mesh;
   home: THREE.Vector3;
   pos: THREE.Vector3;
+  vel: THREE.Vector3;
   heading: number;
   waddlePhase: number;
   hopY: number;
@@ -80,6 +81,7 @@ interface PuffinAgent {
   wanderTarget: THREE.Vector3;
   waitTimer: number;
   flutterTimer: number;
+  flyTimer: number;
 }
 
 interface SandpiperAgent {
@@ -103,9 +105,13 @@ interface HeronAgent {
   rightWing: THREE.Mesh;
   home: THREE.Vector3;
   pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  center: THREE.Vector3;
+  orbitRadius: number;
+  altitude: number;
   heading: number;
-  mode: 'wade' | 'glide';
-  glideTimer: number;
+  mode: 'wade' | 'takeoff' | 'glide' | 'land';
+  stateTimer: number;
   angle: number;
   phase: number;
 }
@@ -592,6 +598,7 @@ export class WildlifeSystem {
         rightWing,
         home,
         pos: home.clone(),
+        vel: new THREE.Vector3(),
         heading: rand() * Math.PI * 2,
         waddlePhase: rand() * 6,
         hopY: 0,
@@ -599,6 +606,7 @@ export class WildlifeSystem {
         wanderTarget: home.clone(),
         waitTimer: rand() * 3,
         flutterTimer: 0,
+        flyTimer: 0,
       });
     }
   }
@@ -608,16 +616,16 @@ export class WildlifeSystem {
     const whiteMat = new THREE.MeshStandardMaterial({ color: '#f5f2eb', roughness: 0.8, flatShading: true });
     const darkMat = new THREE.MeshStandardMaterial({ color: '#332d28', roughness: 0.7 });
 
-    // Skittering along Driftwood Cove's wet sandy edge
+    // Skittering along Driftwood Cove's visible sandy beach above the waterline
     const spots = [
-      { x: -74, z: 86 },
-      { x: -72, z: 88 },
-      { x: -64, z: 87 },
-      { x: -60, z: 89 },
-      { x: -80, z: 80 },
-      { x: -48, z: 86 },
-      { x: -45, z: 88 },
-      { x: -55, z: 90 },
+      { x: -72, z: 81 },
+      { x: -67, z: 83 },
+      { x: -63, z: 84 },
+      { x: -58, z: 85 },
+      { x: -77, z: 77 },
+      { x: -51, z: 82 },
+      { x: -47, z: 83 },
+      { x: -55, z: 86 },
     ];
 
     for (const s of spots) {
@@ -745,9 +753,13 @@ export class WildlifeSystem {
         rightWing,
         home,
         pos: home.clone(),
+        vel: new THREE.Vector3(),
+        center: home.clone(),
+        orbitRadius: 24,
+        altitude: 14,
         heading: rand() * Math.PI * 2,
         mode: 'wade',
-        glideTimer: 0,
+        stateTimer: 0,
         angle: rand() * Math.PI * 2,
         phase: rand() * 6,
       });
@@ -805,6 +817,44 @@ export class WildlifeSystem {
     mesh.position.set(pos.x, pos.y + (isBaby ? 0.55 : 0.85), pos.z);
     this.group.add(mesh);
     this.miniRings.push({ mesh, mat, age: 0, maxAge: 0.7 });
+  }
+
+  private getAwayDir(from: THREE.Vector3, threat: THREE.Vector3): THREE.Vector3 {
+    const away = from.clone().sub(threat);
+    away.y = 0;
+    if (away.lengthSq() < 0.01) {
+      away.set(Math.cos(Math.random() * Math.PI * 2), 0, Math.sin(Math.random() * Math.PI * 2));
+    }
+    return away.normalize();
+  }
+
+  private launchGull(g: GullAgent, threat: THREE.Vector3): void {
+    const away = this.getAwayDir(g.group.position, threat);
+    g.mode = 'flee';
+    g.fleeTimer = 4.6;
+    g.vel.set(away.x * 8.4, 5.6, away.z * 8.4);
+  }
+
+  private launchPuffin(p: PuffinAgent, threat: THREE.Vector3): void {
+    const away = this.getAwayDir(p.pos, threat);
+    p.flyTimer = 2.1;
+    p.flutterTimer = 2.1;
+    p.hopY = 0;
+    p.hopVel = 0;
+    p.vel.set(away.x * 7.2, 4.5, away.z * 7.2);
+  }
+
+  private launchSandpiper(sp: SandpiperAgent, threat: THREE.Vector3): void {
+    const away = this.getAwayDir(sp.pos, threat);
+    sp.flyTimer = 2.2;
+    sp.vel.set(away.x * 7.8, 4.2, away.z * 7.8);
+  }
+
+  private launchHeron(h: HeronAgent, threat: THREE.Vector3): void {
+    const away = this.getAwayDir(h.pos, threat);
+    h.mode = 'takeoff';
+    h.stateTimer = 3.2;
+    h.vel.set(away.x * 6.8, 4.3, away.z * 6.8);
   }
 
   // ---------------------------------------------------------------------------
@@ -899,44 +949,31 @@ export class WildlifeSystem {
     // 3. Perched gulls launch into flight
     for (const g of this.gulls) {
       if (g.mode === 'perch' && g.group.position.distanceTo(origin) < radius) {
-        g.mode = 'flee';
-        g.fleeTimer = 8.5;
-        const away = g.group.position.clone().sub(origin);
-        away.y = 0;
-        if (away.lengthSq() < 0.01) away.set(1, 0, 0);
-        away.normalize();
-        g.vel.set(away.x * 8.0, 5.4, away.z * 8.0);
+        this.launchGull(g, origin);
         birdsScattered++;
       }
     }
 
-    // 4. Puffins do an adorable startled flutter-hop
+    // 4. Puffins burst into an energetic low-arc coastal flight
     for (const p of this.puffins) {
-      if (p.pos.distanceTo(origin) < radius) {
-        p.hopVel = 4.6;
-        p.flutterTimer = 1.1;
+      if (p.flyTimer <= 0 && p.pos.distanceTo(origin) < radius) {
+        this.launchPuffin(p, origin);
         birdsScattered++;
       }
     }
 
-    // 5. Sandpipers flutter rapidly along the beach
+    // 5. Sandpipers flutter upward and fly away along the beach
     for (const sp of this.sandpipers) {
-      if (sp.pos.distanceTo(origin) < radius) {
-        const away = sp.pos.clone().sub(origin);
-        away.y = 0;
-        if (away.lengthSq() < 0.01) away.set(1, 0, 0);
-        away.normalize();
-        sp.vel.set(away.x * 7.2, 2.2, away.z * 7.2);
-        sp.flyTimer = 1.6;
+      if (sp.flyTimer <= 0 && sp.pos.distanceTo(origin) < radius) {
+        this.launchSandpiper(sp, origin);
         birdsScattered++;
       }
     }
 
-    // 6. Herons lift into a graceful coastal glide
+    // 6. Herons spread wide wings and take off smoothly over the bay
     for (const h of this.herons) {
-      if (h.mode === 'wade' && h.pos.distanceTo(origin) < radius * 0.9) {
-        h.mode = 'glide';
-        h.glideTimer = 9.0;
+      if (h.mode === 'wade' && h.pos.distanceTo(origin) < radius * 0.95) {
+        this.launchHeron(h, origin);
         birdsScattered++;
       }
     }
@@ -1234,7 +1271,7 @@ export class WildlifeSystem {
       sq.root.rotation.y = sq.heading;
     }
 
-    // 3. Update Gulls
+    // 3. Update Gulls (smooth takeoff -> seamless tangent-matched coastal soaring, never teleports!)
     for (const g of this.gulls) {
       if (g.mode === 'soar') {
         g.angle += g.speed * dt;
@@ -1245,162 +1282,259 @@ export class WildlifeSystem {
         const prevZ = g.group.position.z;
         g.group.position.set(nx, ny, nz);
         g.group.rotation.y = Math.atan2(nx - prevX, nz - prevZ);
+        g.group.rotation.x = lerp(g.group.rotation.x, 0, dt * 4);
         const flap = Math.sin(time * 4.2 + g.wingPhase) * 0.34;
         g.leftWing.rotation.z = flap;
         g.rightWing.rotation.z = -flap;
       } else if (g.mode === 'perch') {
         g.leftWing.rotation.z = -0.35;
         g.rightWing.rotation.z = 0.35;
-        if (g.group.position.distanceTo(foxPos) < 4.0) {
-          g.mode = 'flee';
-          g.fleeTimer = 8.0;
-          const away = g.group.position.clone().sub(foxPos);
-          away.y = 0;
-          if (away.lengthSq() < 0.01) away.set(1, 0, 0);
-          away.normalize();
-          g.vel.set(away.x * 7.8, 5.2, away.z * 7.8);
+        g.group.rotation.x = 0;
+        if (g.group.position.distanceTo(foxPos) < 6.8) {
+          this.launchGull(g, foxPos);
         }
       } else {
         g.fleeTimer -= dt;
         g.group.position.addScaledVector(g.vel, dt);
-        g.vel.y = Math.max(0.5, g.vel.y - dt * 1.1);
+        g.vel.y = Math.max(0.9, g.vel.y - dt * 0.85);
         g.group.rotation.y = Math.atan2(g.vel.x, g.vel.z);
-        const flap = Math.sin(time * 16 + g.wingPhase) * 0.74;
+        g.group.rotation.x = clamp(-g.vel.y * 0.06, -0.35, 0.15);
+        const flap = Math.sin(time * 16 + g.wingPhase) * 0.78;
         g.leftWing.rotation.z = flap;
         g.rightWing.rotation.z = -flap;
         if (g.fleeTimer <= 0) {
+          // Seamlessly enter soaring circle tangent to exact current flight direction & position
+          const flightHeading = Math.atan2(g.vel.z, g.vel.x);
+          g.angle = flightHeading - Math.PI / 2;
+          g.center.set(
+            g.group.position.x - Math.cos(g.angle) * g.radius,
+            0,
+            g.group.position.z - Math.sin(g.angle) * g.radius,
+          );
+          g.altitude = Math.max(18, g.group.position.y);
           g.mode = 'soar';
-          g.center.set(g.group.position.x, 0, g.group.position.z);
-          g.altitude = Math.max(22, g.group.position.y);
         }
       }
     }
 
-    // 4. Update Puffins
+    // 4. Update Puffins (waddle along cliffs, take off in whirring flight when approached!)
     for (const p of this.puffins) {
       p.flutterTimer = Math.max(0, p.flutterTimer - dt);
-      if (p.hopY > 0 || p.hopVel > 0) {
-        p.hopY += p.hopVel * dt;
-        p.hopVel -= 18 * dt;
-        if (p.hopY <= 0) {
-          p.hopY = 0;
-          p.hopVel = 0;
+
+      if (p.flyTimer > 0) {
+        p.flyTimer -= dt;
+        p.pos.addScaledVector(p.vel, dt);
+        p.vel.y -= 3.9 * dt;
+        const floor = Math.max(sampleHeight(p.pos.x, p.pos.z), 2.2);
+        if (p.vel.y < 0 && p.pos.y <= floor) {
+          p.pos.y = floor;
+          p.flyTimer = 0;
+          p.wanderTarget.copy(p.pos);
+          p.waitTimer = 1.5;
         }
-      }
-
-      if (p.pos.distanceTo(foxPos) < 3.6 && p.flutterTimer <= 0) {
-        p.hopVel = 3.8;
-        p.flutterTimer = 0.9;
-      }
-
-      const dx = p.wanderTarget.x - p.pos.x;
-      const dz = p.wanderTarget.z - p.pos.z;
-      const dist = Math.hypot(dx, dz);
-      if (dist > 0.35) {
-        p.waddlePhase += dt * 9.0;
-        const step = Math.min(dist, 1.35 * dt);
-        p.pos.x += (dx / dist) * step;
-        p.pos.z += (dz / dist) * step;
-        p.heading = Math.atan2(dx, dz);
-        p.root.rotation.z = Math.sin(p.waddlePhase) * 0.16;
+        p.heading = Math.atan2(p.vel.x, p.vel.z);
+        p.root.rotation.x = clamp(-p.vel.y * 0.08, -0.35, 0.25);
+        p.root.rotation.z = 0;
+        const flap = Math.sin(time * 28 + p.waddlePhase) * 0.88;
+        p.leftWing.rotation.z = flap;
+        p.rightWing.rotation.z = -flap;
+        p.root.position.copy(p.pos);
+        p.root.rotation.y = p.heading;
       } else {
-        p.root.rotation.z = lerp(p.root.rotation.z, 0, dt * 6);
-        p.waitTimer -= dt;
-        if (p.waitTimer <= 0) {
-          const a = Math.random() * Math.PI * 2;
-          const r = 1.5 + Math.random() * 4.5;
-          const tx = p.home.x + Math.cos(a) * r;
-          const tz = p.home.z + Math.sin(a) * r;
-          if (sampleHeight(tx, tz) > 2.4) {
-            p.wanderTarget.set(tx, sampleHeight(tx, tz), tz);
+        if (p.hopY > 0 || p.hopVel > 0) {
+          p.hopY += p.hopVel * dt;
+          p.hopVel -= 18 * dt;
+          if (p.hopY <= 0) {
+            p.hopY = 0;
+            p.hopVel = 0;
           }
-          p.waitTimer = 2.0 + Math.random() * 3.5;
         }
+
+        if (p.pos.distanceTo(foxPos) < 5.6) {
+          this.launchPuffin(p, foxPos);
+        }
+
+        const dx = p.wanderTarget.x - p.pos.x;
+        const dz = p.wanderTarget.z - p.pos.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 0.35) {
+          p.waddlePhase += dt * 9.0;
+          const step = Math.min(dist, 1.35 * dt);
+          p.pos.x += (dx / dist) * step;
+          p.pos.z += (dz / dist) * step;
+          p.heading = Math.atan2(dx, dz);
+          p.root.rotation.z = Math.sin(p.waddlePhase) * 0.16;
+        } else {
+          p.root.rotation.z = lerp(p.root.rotation.z, 0, dt * 6);
+          p.waitTimer -= dt;
+          if (p.waitTimer <= 0) {
+            const a = Math.random() * Math.PI * 2;
+            const r = 1.5 + Math.random() * 4.5;
+            const tx = p.home.x + Math.cos(a) * r;
+            const tz = p.home.z + Math.sin(a) * r;
+            if (sampleHeight(tx, tz) > 2.4) {
+              p.wanderTarget.set(tx, sampleHeight(tx, tz), tz);
+            }
+            p.waitTimer = 2.0 + Math.random() * 3.5;
+          }
+        }
+
+        p.root.rotation.x = lerp(p.root.rotation.x, 0, dt * 8);
+        const flap = p.flutterTimer > 0 ? Math.sin(time * 26) * 0.85 : -0.65;
+        p.leftWing.rotation.z = flap;
+        p.rightWing.rotation.z = -flap;
+
+        p.pos.y = sampleHeight(p.pos.x, p.pos.z);
+        p.root.position.set(p.pos.x, p.pos.y + p.hopY, p.pos.z);
+        p.root.rotation.y = p.heading;
       }
-
-      const flap = p.flutterTimer > 0 ? Math.sin(time * 26) * 0.85 : -0.65;
-      p.leftWing.rotation.z = flap;
-      p.rightWing.rotation.z = -flap;
-
-      p.pos.y = sampleHeight(p.pos.x, p.pos.z);
-      p.root.position.set(p.pos.x, p.pos.y + p.hopY, p.pos.z);
-      p.root.rotation.y = p.heading;
     }
 
-    // 5. Update Sandpipers
+    // 5. Update Sandpipers (skitter above waterline & fly away cleanly when approached!)
     for (const sp of this.sandpipers) {
       if (sp.flyTimer > 0) {
         sp.flyTimer -= dt;
         sp.pos.addScaledVector(sp.vel, dt);
-        sp.vel.y -= 2.6 * dt;
-        const floor = sampleHeight(sp.pos.x, sp.pos.z);
-        if (sp.pos.y < floor) sp.pos.y = floor;
+        sp.vel.y -= 3.5 * dt;
+        const floor = Math.max(sampleHeight(sp.pos.x, sp.pos.z), 2.15);
+        if (sp.vel.y < 0 && sp.pos.y <= floor) {
+          sp.pos.y = floor;
+          sp.flyTimer = 0;
+          sp.target.copy(sp.home);
+          sp.waitTimer = 0.8;
+        }
         sp.heading = Math.atan2(sp.vel.x, sp.vel.z);
-        const flap = Math.sin(time * 24) * 0.8;
+        sp.root.rotation.x = clamp(-sp.vel.y * 0.08, -0.35, 0.25);
+        const flap = Math.sin(time * 24 + sp.stepPhase) * 0.85;
         sp.leftWing.rotation.z = flap;
         sp.rightWing.rotation.z = -flap;
-        if (sp.flyTimer <= 0) {
+        if (sp.flyTimer <= 0 && sp.pos.y <= floor + 0.1) {
           sp.target.copy(sp.home);
         }
       } else {
-        sp.leftWing.rotation.z = -0.5;
-        sp.rightWing.rotation.z = 0.5;
-        const dx = sp.target.x - sp.pos.x;
-        const dz = sp.target.z - sp.pos.z;
-        const dist = Math.hypot(dx, dz);
-        if (dist > 0.3) {
-          sp.stepPhase += dt * 22;
-          const step = Math.min(dist, 4.4 * dt);
-          sp.pos.x += (dx / dist) * step;
-          sp.pos.z += (dz / dist) * step;
-          sp.heading = Math.atan2(dx, dz);
+        // Fly away cleanly when the fox approaches on the beach!
+        if (sp.pos.distanceTo(foxPos) < 6.2) {
+          this.launchSandpiper(sp, foxPos);
         } else {
-          sp.waitTimer -= dt;
-          if (sp.waitTimer <= 0) {
-            const a = Math.random() * Math.PI * 2;
-            const r = 2 + Math.random() * 7;
-            sp.target.set(sp.home.x + Math.cos(a) * r, 0, sp.home.z + Math.sin(a) * r);
-            sp.waitTimer = 0.5 + Math.random() * 1.4;
+          sp.leftWing.rotation.z = -0.5;
+          sp.rightWing.rotation.z = 0.5;
+          const dx = sp.target.x - sp.pos.x;
+          const dz = sp.target.z - sp.pos.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist > 0.3) {
+            sp.stepPhase += dt * 22;
+            const step = Math.min(dist, 4.4 * dt);
+            const candX = sp.pos.x + (dx / dist) * step;
+            const candZ = sp.pos.z + (dz / dist) * step;
+            if (sampleHeight(candX, candZ) >= 2.08) {
+              sp.pos.x = candX;
+              sp.pos.z = candZ;
+            } else {
+              sp.target.copy(sp.home);
+            }
+            sp.heading = Math.atan2(dx, dz);
+          } else {
+            sp.waitTimer -= dt;
+            if (sp.waitTimer <= 0) {
+              for (let tries = 0; tries < 6; tries++) {
+                const a = Math.random() * Math.PI * 2;
+                const r = 2 + Math.random() * 7;
+                const tx = sp.home.x + Math.cos(a) * r;
+                const tz = sp.home.z + Math.sin(a) * r;
+                if (sampleHeight(tx, tz) >= 2.15) {
+                  sp.target.set(tx, sampleHeight(tx, tz), tz);
+                  break;
+                }
+              }
+              sp.waitTimer = 0.5 + Math.random() * 1.4;
+            }
           }
+          sp.pos.y = sampleHeight(sp.pos.x, sp.pos.z);
+          sp.root.rotation.x = dist <= 0.3 ? Math.max(0, Math.sin(time * 5 + sp.stepPhase)) * 0.45 : 0.08;
         }
-        sp.pos.y = sampleHeight(sp.pos.x, sp.pos.z);
-        // Cute sandpiper pecking bob when paused
-        sp.root.rotation.x = dist <= 0.3 ? Math.max(0, Math.sin(time * 5 + sp.stepPhase)) * 0.45 : 0.08;
       }
       sp.root.position.copy(sp.pos);
       sp.root.rotation.y = sp.heading;
     }
 
-    // 6. Update Coastal Herons
+    // 6. Update Coastal Herons (smooth takeoff -> seamless sweeping glide -> gentle landing!)
     for (const h of this.herons) {
       if (h.mode === 'wade') {
         h.pos.y = sampleHeight(h.pos.x, h.pos.z);
         h.root.position.copy(h.pos);
         h.root.rotation.y = h.heading;
+        h.root.rotation.x = lerp(h.root.rotation.x, 0, dt * 5);
         h.neck.rotation.x = Math.sin(time * 0.8 + h.phase) * 0.14;
         h.leftWing.rotation.z = -0.7;
         h.rightWing.rotation.z = 0.7;
-        if (h.pos.distanceTo(foxPos) < 4.5) {
-          h.mode = 'glide';
-          h.glideTimer = 9.0;
+        if (h.pos.distanceTo(foxPos) < 7.5) {
+          this.launchHeron(h, foxPos);
         }
-      } else {
-        h.glideTimer -= dt;
-        h.angle += 0.35 * dt;
-        const nx = h.home.x + Math.cos(h.angle) * 26;
-        const nz = h.home.z + Math.sin(h.angle) * 26;
-        const ny = Math.max(sampleHeight(nx, nz) + 4, 14) + Math.sin(time * 1.4 + h.phase) * 1.5;
-        const prevX = h.pos.x;
-        const prevZ = h.pos.z;
-        h.pos.set(nx, lerp(h.pos.y, ny, dt * 1.6), nz);
+      } else if (h.mode === 'takeoff') {
+        h.stateTimer -= dt;
+        h.pos.addScaledVector(h.vel, dt);
+        h.vel.y = Math.max(1.2, h.vel.y - dt * 0.75);
+        h.heading = Math.atan2(h.vel.x, h.vel.z);
         h.root.position.copy(h.pos);
-        h.root.rotation.y = Math.atan2(nx - prevX, nz - prevZ);
-        const flap = Math.sin(time * 5.2 + h.phase) * 0.45;
+        h.root.rotation.y = h.heading;
+        h.root.rotation.x = clamp(-h.vel.y * 0.06, -0.32, 0.15);
+        h.neck.rotation.x = 0.45; // Extend graceful neck forward in flight
+        const flap = Math.sin(time * 8.2 + h.phase) * 0.68;
         h.leftWing.rotation.z = flap;
         h.rightWing.rotation.z = -flap;
-        if (h.glideTimer <= 0) {
-          h.mode = 'wade';
+        if (h.stateTimer <= 0) {
+          // Transition seamlessly into coastal glide circle tangent to current velocity
+          const flightHeading = Math.atan2(h.vel.z, h.vel.x);
+          h.angle = flightHeading - Math.PI / 2;
+          h.center.set(
+            h.pos.x - Math.cos(h.angle) * h.orbitRadius,
+            0,
+            h.pos.z - Math.sin(h.angle) * h.orbitRadius,
+          );
+          h.altitude = Math.max(13, h.pos.y);
+          h.mode = 'glide';
+          h.stateTimer = 7.5;
+        }
+      } else if (h.mode === 'glide') {
+        h.stateTimer -= dt;
+        h.angle += 0.3 * dt;
+        const nx = h.center.x + Math.cos(h.angle) * h.orbitRadius;
+        const nz = h.center.z + Math.sin(h.angle) * h.orbitRadius;
+        const ny = h.altitude + Math.sin(time * 1.3 + h.phase) * 1.2;
+        const prevX = h.pos.x;
+        const prevZ = h.pos.z;
+        h.pos.set(nx, lerp(h.pos.y, ny, dt * 2.0), nz);
+        h.heading = Math.atan2(nx - prevX, nz - prevZ);
+        h.root.position.copy(h.pos);
+        h.root.rotation.y = h.heading;
+        h.root.rotation.x = lerp(h.root.rotation.x, 0, dt * 4);
+        h.neck.rotation.x = 0.35;
+        const flap = Math.sin(time * 4.8 + h.phase) * 0.42;
+        h.leftWing.rotation.z = flap;
+        h.rightWing.rotation.z = -flap;
+        if (h.stateTimer <= 0) {
+          h.mode = 'land';
+        }
+      } else {
+        // Gentle descending glide back to its wading home
+        const toHome = h.home.clone().sub(h.pos);
+        const dist = toHome.length();
+        if (dist < 0.7) {
           h.pos.copy(h.home);
+          h.mode = 'wade';
+        } else {
+          toHome.normalize();
+          const step = Math.min(dist, 7.2 * dt);
+          h.pos.addScaledVector(toHome, step);
+          const minY = sampleHeight(h.pos.x, h.pos.z);
+          if (h.pos.y < minY) h.pos.y = minY;
+          h.heading = Math.atan2(toHome.x, toHome.z);
+          h.root.position.copy(h.pos);
+          h.root.rotation.y = h.heading;
+          h.root.rotation.x = 0.14;
+          const flap = Math.sin(time * 7.0 + h.phase) * 0.55;
+          h.leftWing.rotation.z = flap;
+          h.rightWing.rotation.z = -flap;
         }
       }
     }
