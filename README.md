@@ -31,6 +31,11 @@ npm run build
 npm run preview
 ```
 
-## GitLab Pages Deployment
+## GitHub Pages Deployment
 
-This repository includes [`.gitlab-ci.yml`](./.gitlab-ci.yml), which automatically builds and publishes the playable web build to **GitLab Pages** whenever changes are pushed to the default branch.
+This repository includes [`.github/workflows/deploy.yml`](./.github/workflows/deploy.yml), which automatically builds and publishes the playable web game to **GitHub Pages** whenever changes are pushed to `main`.
+
+To enable hosting after pushing to GitHub:
+1. Open your repository **Settings → Pages**.
+2. Under **Build and deployment → Source**, choose **GitHub Actions**.
+3. Your live game URL will appear at `https://<your-username>.github.io/<repo-name>/`.
