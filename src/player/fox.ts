@@ -11,6 +11,7 @@ import {
   SurfaceType,
   TerrainSystem,
 } from '../world/terrain';
+import { ArticulatedLeg, buildOrganicFoxRig, OrganicFoxRig } from './foxMesh';
 
 export interface FoxInputState {
   forward: boolean;
@@ -61,8 +62,8 @@ export class FoxController {
   public readonly root = new THREE.Group();
   public readonly position = new THREE.Vector3(SPAWN_XZ.x, 3.5, SPAWN_XZ.z);
   public readonly velocity = new THREE.Vector3();
-  public readonly mouthSocket = new THREE.Group();
-  public heading = Math.PI * 0.78; // Facing inland toward Driftwood Cove logs, first shrine, and Fox Den woods
+  public readonly mouthSocket: THREE.Group;
+  public heading = Math.PI * 0.78;
   public isGrounded = true;
   public isResting = false;
   public isSprinting = false;
@@ -70,12 +71,7 @@ export class FoxController {
   public isPouncingAirborne = false;
   public idleStillTime = 0;
 
-  private readonly bodyPivot = new THREE.Group();
-  private readonly headPivot = new THREE.Group();
-  private readonly noseMarker = new THREE.Object3D();
-  private readonly earLeft = new THREE.Group();
-  private readonly earRight = new THREE.Group();
-  private readonly legs: { fl: THREE.Group; fr: THREE.Group; bl: THREE.Group; br: THREE.Group };
+  private readonly rig: OrganicFoxRig;
   private readonly tailBones: TailBone[] = [];
 
   private readonly rings: SoundwaveRing[] = [];
@@ -86,9 +82,12 @@ export class FoxController {
 
   private turnRate = 0;
   private gaitPhase = 0;
+  private gaitBlend = 0; // smooth 0..1 locomotion blend so start/stop feels silky
+  private sprintBlend = 0;
   private lastStepHalf = -1;
   private pounceCharge = 0;
   private wasJumpHeld = false;
+  private wasGrounded = true;
   private yipAnimTimer = 0;
   private yipCooldown = 0;
   private restBlend = 0;
@@ -98,9 +97,20 @@ export class FoxController {
   private currentBank = 0;
   private currentPitch = 0;
 
+  // Cushioned landing squash spring
+  private landingSquash = 0;
+  private landingSquashVel = 0;
+
+  // Living micro-animations: blinking + independent curious ear twitches
+  private blinkCooldown = 3.2;
+  private blinkProgress = 0;
+  private earTwitchCooldown = 2.6;
+  private earTwitchTimer = 0;
+  private earTwitchSide = 1;
+
   // Expressive mini-animation timers & states
   private stretchTimer = 0;
-  private readonly stretchDuration = 0.9;
+  private readonly stretchDuration = 0.95;
   private wetness = 0;
   private dryWaitTimer = 0;
   private shakeTimer = 0;
@@ -119,180 +129,37 @@ export class FoxController {
     this.root.position.copy(this.position);
     this.root.rotation.y = this.heading;
 
-    this.legs = this.buildFoxMesh();
-    this.root.add(this.bodyPivot);
+    this.rig = buildOrganicFoxRig(
+      {
+        coat: '#da5826',
+        coatDark: '#bf451b',
+        belly: '#f8f4ec',
+        paws: '#2c2320',
+      },
+      { isBaby: false, tailSegments: 5 },
+    );
+
+    this.mouthSocket = this.rig.mouthSocket;
+    this.root.add(this.rig.bodyPivot);
+
+    for (const pivot of this.rig.tailPivots) {
+      this.tailBones.push({
+        pivot,
+        yaw: 0,
+        yawVel: 0,
+        pitch: 0.14,
+        pitchVel: 0,
+      });
+    }
 
     scene.add(this.root);
     scene.add(this.ringGroup);
     scene.add(this.fxGroup);
   }
 
-  private buildFoxMesh(): { fl: THREE.Group; fr: THREE.Group; bl: THREE.Group; br: THREE.Group } {
-    const orangeMat = new THREE.MeshStandardMaterial({
-      color: '#d95424',
-      roughness: 0.72,
-      flatShading: true,
-    });
-    const whiteMat = new THREE.MeshStandardMaterial({
-      color: '#f8f4ec',
-      roughness: 0.76,
-      flatShading: true,
-    });
-    const darkMat = new THREE.MeshStandardMaterial({
-      color: '#2b2320',
-      roughness: 0.8,
-      flatShading: true,
-    });
-
-    // Torso (sleek low-poly stylized fox body)
-    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.38, 1.02), orangeMat);
-    torso.position.set(0, 0.56, 0);
-    torso.castShadow = true;
-    torso.receiveShadow = true;
-    this.bodyPivot.add(torso);
-
-    // Bright white fluffy chest ruff
-    const chest = new THREE.Mesh(new THREE.DodecahedronGeometry(0.27, 0), whiteMat);
-    chest.position.set(0, 0.52, 0.44);
-    chest.scale.set(0.92, 0.92, 0.95);
-    chest.castShadow = true;
-    this.bodyPivot.add(chest);
-
-    // White underbelly
-    const belly = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.14, 0.84), whiteMat);
-    belly.position.set(0, 0.38, -0.02);
-    this.bodyPivot.add(belly);
-
-    // Head Pivot
-    this.headPivot.position.set(0, 0.76, 0.54);
-    this.bodyPivot.add(this.headPivot);
-
-    // Cranium
-    const skull = new THREE.Mesh(new THREE.DodecahedronGeometry(0.25, 0), orangeMat);
-    skull.scale.set(1.05, 0.9, 1.12);
-    skull.position.set(0, 0.06, 0.08);
-    skull.castShadow = true;
-    this.headPivot.add(skull);
-
-    // White cheek tufts
-    const cheekL = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.24, 5), whiteMat);
-    cheekL.rotation.z = -Math.PI * 0.45;
-    cheekL.position.set(0.19, -0.01, 0.08);
-    const cheekR = cheekL.clone();
-    cheekR.rotation.z = Math.PI * 0.45;
-    cheekR.position.x = -0.19;
-    this.headPivot.add(cheekL, cheekR);
-
-    // Pointed fox snout
-    const snout = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.38, 6), orangeMat);
-    snout.rotation.x = Math.PI / 2;
-    snout.position.set(0, 0.0, 0.34);
-    snout.castShadow = true;
-    this.headPivot.add(snout);
-
-    const chin = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.28, 5), whiteMat);
-    chin.rotation.x = Math.PI / 2;
-    chin.position.set(0, -0.05, 0.31);
-    this.headPivot.add(chin);
-
-    // Nose tip + marker for landing butterflies
-    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.045, 6, 6), darkMat);
-    nose.position.set(0, 0.01, 0.52);
-    this.headPivot.add(nose);
-
-    this.noseMarker.position.set(0, 0.07, 0.53);
-    this.headPivot.add(this.noseMarker);
-
-    // Mouth socket for visibly carrying coastal & forest treasures back to the Fox Den
-    this.mouthSocket.position.set(0, -0.05, 0.44);
-    this.headPivot.add(this.mouthSocket);
-
-    // Expressive dark eyes
-    const eyeGeo = new THREE.SphereGeometry(0.036, 6, 6);
-    const eyeL = new THREE.Mesh(eyeGeo, darkMat);
-    eyeL.position.set(0.13, 0.1, 0.22);
-    const eyeR = eyeL.clone();
-    eyeR.position.x = -0.13;
-    this.headPivot.add(eyeL, eyeR);
-
-    // Articulated Ears (orange base + dark tip + pale inner)
-    const buildEar = (side: number, target: THREE.Group) => {
-      target.position.set(side * 0.14, 0.22, 0.04);
-      const earOuter = new THREE.Mesh(new THREE.ConeGeometry(0.095, 0.28, 4), orangeMat);
-      earOuter.position.y = 0.12;
-      earOuter.castShadow = true;
-      const earTip = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.11, 4), darkMat);
-      earTip.position.y = 0.24;
-      const earInner = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.16, 4), whiteMat);
-      earInner.position.set(0, 0.1, 0.03);
-      target.add(earOuter, earTip, earInner);
-      target.rotation.z = -side * 0.18;
-      this.headPivot.add(target);
-    };
-    buildEar(1, this.earLeft);
-    buildEar(-1, this.earRight);
-
-    // 4 Articulated Legs with dark charcoal-brown paws
-    const makeLeg = (x: number, z: number): THREE.Group => {
-      const hip = new THREE.Group();
-      hip.position.set(x, 0.42, z);
-      const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.055, 0.26, 6), orangeMat);
-      upper.position.y = -0.13;
-      upper.castShadow = true;
-      const sock = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.042, 0.2, 6), darkMat);
-      sock.position.y = -0.32;
-      sock.castShadow = true;
-      hip.add(upper, sock);
-      this.bodyPivot.add(hip);
-      return hip;
-    };
-
-    const fl = makeLeg(0.16, 0.34);
-    const fr = makeLeg(-0.16, 0.34);
-    const bl = makeLeg(0.16, -0.34);
-    const br = makeLeg(-0.16, -0.34);
-
-    // Multi-Segment Spring-Damper Tail (5 bones, lush white tip)
-    const segSpecs = [
-      { r1: 0.11, r2: 0.16, len: 0.24, mat: orangeMat },
-      { r1: 0.16, r2: 0.18, len: 0.25, mat: orangeMat },
-      { r1: 0.18, r2: 0.15, len: 0.24, mat: orangeMat },
-      { r1: 0.15, r2: 0.1, len: 0.22, mat: whiteMat },
-      { r1: 0.1, r2: 0.02, len: 0.2, mat: whiteMat },
-    ];
-
-    let parent: THREE.Object3D = this.bodyPivot;
-    for (let i = 0; i < segSpecs.length; i++) {
-      const spec = segSpecs[i];
-      const pivot = new THREE.Group();
-      if (i === 0) {
-        pivot.position.set(0, 0.56, -0.5);
-      } else {
-        pivot.position.set(0, 0, -segSpecs[i - 1].len * 0.92);
-      }
-      const mesh = new THREE.Mesh(new THREE.CylinderGeometry(spec.r2, spec.r1, spec.len, 6), spec.mat);
-      mesh.rotation.x = -Math.PI / 2;
-      mesh.position.z = -spec.len * 0.5;
-      mesh.castShadow = true;
-      pivot.add(mesh);
-      parent.add(pivot);
-      parent = pivot;
-
-      this.tailBones.push({
-        pivot,
-        yaw: 0,
-        yawVel: 0,
-        pitch: 0.15,
-        pitchVel: 0,
-      });
-    }
-
-    return { fl, fr, bl, br };
-  }
-
   public getNoseWorldPosition(out = new THREE.Vector3()): THREE.Vector3 {
     this.root.updateMatrixWorld(true);
-    return this.noseMarker.getWorldPosition(out);
+    return this.rig.noseMarker.getWorldPosition(out);
   }
 
   public isDigging(): boolean {
@@ -302,13 +169,12 @@ export class FoxController {
   public triggerYip(callbacks: FoxStepCallbacks): void {
     if (this.yipCooldown > 0) return;
     this.yipCooldown = 0.45;
-    this.yipAnimTimer = 0.32;
+    this.yipAnimTimer = 0.34;
     this.isResting = false;
     this.idleStillTime = 0;
 
-    // Emit glowing visual soundwave ring from snout
-    const snoutWorld = new THREE.Vector3(0, 0.86, 0.92);
-    this.root.localToWorld(snoutWorld);
+    const snoutWorld = this.getNoseWorldPosition(new THREE.Vector3());
+    snoutWorld.y += 0.04;
 
     const ringGeo = new THREE.RingGeometry(0.28, 0.38, 32);
     ringGeo.rotateX(-Math.PI / 2);
@@ -343,7 +209,6 @@ export class FoxController {
   private wakeFromRest(): void {
     this.isResting = false;
     if (this.restedDuration > 1.2) {
-      // Cozy play-bow stretch after a nap!
       this.stretchTimer = this.stretchDuration;
     }
     this.restedDuration = 0;
@@ -372,7 +237,14 @@ export class FoxController {
     callbacks.onDig?.();
   }
 
-  private spawnFxParticle(pos: THREE.Vector3, vel: THREE.Vector3, colorHex: string, scale: number, maxAge: number, gravity: number): void {
+  private spawnFxParticle(
+    pos: THREE.Vector3,
+    vel: THREE.Vector3,
+    colorHex: string,
+    scale: number,
+    maxAge: number,
+    gravity: number,
+  ): void {
     const mat = new THREE.MeshBasicMaterial({
       color: colorHex,
       transparent: true,
@@ -383,6 +255,13 @@ export class FoxController {
     mesh.scale.setScalar(scale);
     this.fxGroup.add(mesh);
     this.fxParticles.push({ mesh, mat, vel, age: 0, maxAge, gravity });
+  }
+
+  private poseLeg(leg: ArticulatedLeg, hipRot: number, kneeRot: number, pawRot: number, dt: number, rate = 15): void {
+    const k = Math.min(1, dt * rate);
+    leg.hip.rotation.x = lerp(leg.hip.rotation.x, hipRot, k);
+    leg.knee.rotation.x = lerp(leg.knee.rotation.x, kneeRot, k);
+    leg.paw.rotation.x = lerp(leg.paw.rotation.x, pawRot, k);
   }
 
   public update(
@@ -398,7 +277,7 @@ export class FoxController {
     this.yipCooldown = Math.max(0, this.yipCooldown - dt);
     this.yipAnimTimer = Math.max(0, this.yipAnimTimer - dt);
 
-    // 1. Movement input relative to camera yaw (supports both keyboard WASD and analog touch joystick)
+    // 1. Movement input relative to camera yaw (keyboard WASD + analog touch joystick)
     let moveX = input.analogX ?? 0;
     let moveZ = input.analogZ ?? 0;
     if (input.forward) moveZ -= 1;
@@ -417,14 +296,12 @@ export class FoxController {
       }
     }
 
-    // Cancel playful idle emotes smoothly on movement or jump
     if (hasMove || input.jumpHeld) {
       if (this.tailChaseTimer > 0) this.tailChaseTimer = 0;
       if (this.shakeTimer > 0) this.shakeTimer = 0;
       if (input.sprint || input.jumpHeld) this.stretchTimer = 0;
     }
 
-    // Advance mini-animation timers
     if (this.stretchTimer > 0) this.stretchTimer = Math.max(0, this.stretchTimer - dt);
     if (this.shakeTimer > 0) this.shakeTimer = Math.max(0, this.shakeTimer - dt);
     if (this.tailChaseTimer > 0) this.tailChaseTimer = Math.max(0, this.tailChaseTimer - dt);
@@ -473,7 +350,7 @@ export class FoxController {
       wishZ /= wishLen;
     }
 
-    // Check shallow water wading & coat wetness
+    // Shallow water wading & automatic water-shake dry
     const groundHere = sampleHeight(this.position.x, this.position.z);
     const waterDepth = Math.max(0, tideLevel - groundHere);
     const wadeFactor = waterDepth > 0.12 ? clamp(1 - waterDepth * 0.45, 0.55, 1) : 1;
@@ -481,11 +358,16 @@ export class FoxController {
     if (waterDepth > 0.14 && this.isGrounded) {
       this.wetness = Math.min(1, this.wetness + dt * 0.9);
       this.dryWaitTimer = 0;
-    } else if (this.wetness > 0.35 && this.isGrounded && !this.isResting && this.digTimer <= 0 && this.tailChaseTimer <= 0) {
+    } else if (
+      this.wetness > 0.35 &&
+      this.isGrounded &&
+      !this.isResting &&
+      this.digTimer <= 0 &&
+      this.tailChaseTimer <= 0
+    ) {
       this.dryWaitTimer += dt;
       const slowEnough = Math.hypot(this.velocity.x, this.velocity.z) < 1.8 && !hasMove;
       if (slowEnough && this.dryWaitTimer > 0.65 && this.shakeTimer <= 0) {
-        // Automatic adorable water-shake dry!
         this.shakeTimer = this.shakeDuration;
         this.shakeDropAccumulator = 0;
         this.wetness = 0;
@@ -494,7 +376,6 @@ export class FoxController {
       }
     }
 
-    // Emit sparkling water droplets during coat shake
     if (this.shakeTimer > 0) {
       this.shakeDropAccumulator += dt;
       if (this.shakeDropAccumulator >= 0.045) {
@@ -558,13 +439,14 @@ export class FoxController {
     this.velocity.z = lerp(this.velocity.z, targetVz, Math.min(1, dt * accel));
 
     // Gravity
+    const prevVelY = this.velocity.y;
     this.velocity.y -= 24.5 * dt;
 
     // Integrate candidate position
     const nextX = clamp(this.position.x + this.velocity.x * dt, -HALF_WORLD + 8, HALF_WORLD - 8);
     const nextZ = clamp(this.position.z + this.velocity.z * dt, -HALF_WORLD + 8, HALF_WORLD - 8);
 
-    // Prevent walking deeper into deep ocean (> 0.68m deep) — keeps Sunken Arch gated until tide recedes
+    // Deep ocean shoreline slide boundary
     const nextGround = sampleHeight(nextX, nextZ);
     const goingTooDeep = tideLevel - nextGround > 0.68 && nextGround < groundHere && this.position.y <= tideLevel + 0.25;
     if (goingTooDeep) {
@@ -585,22 +467,18 @@ export class FoxController {
       this.position.z = nextZ;
     }
 
-    // Resolve multi-sphere fox hitbox (torso + forward head/snout sphere) against world colliders
-    // so the fox's head and nose never clip into boulders, trees, shrines, or Fox Den walls.
+    // Multi-sphere fox hitbox (torso + forward head/snout sphere)
     let supportY = sampleHeight(this.position.x, this.position.z);
     const bodyRadius = 0.54;
     const headOffset = 0.62;
     const headRadius = 0.48;
-
     const fwdSin = Math.sin(this.heading);
     const fwdCos = Math.cos(this.heading);
 
-    // 2 iterations cleanly resolve wedges/corners between adjacent boulders or den wall segments
     for (let iter = 0; iter < 2; iter++) {
       for (const c of terrain.colliders) {
         if (this.position.y + 0.95 < c.baseY) continue;
 
-        // 1) Torso / hip sphere (handles standing on walkable boulders/logs + solid push-out)
         const bdx = this.position.x - c.x;
         const bdz = this.position.z - c.z;
         const bDistSq = bdx * bdx + bdz * bdz;
@@ -626,9 +504,7 @@ export class FoxController {
           }
         }
 
-        // 2) Head / snout sphere (prevents nose/head from poking into vertical rock/wall/tree geometry)
         if (!standingOnThis && this.position.y < c.topY - 0.12) {
-          // Only check head sphere if the obstacle actually reaches head height (y + 0.55)
           if (c.topY > this.position.y + 0.35 && this.position.y + 1.05 > c.baseY) {
             const hx = this.position.x + fwdSin * headOffset;
             const hz = this.position.z + fwdCos * headOffset;
@@ -654,32 +530,30 @@ export class FoxController {
       }
     }
 
-    // Re-sample ground height at final resolved position (including slight nose terrain check on steep banks)
     const resolvedGround = sampleHeight(this.position.x, this.position.z);
     supportY = Math.max(supportY, resolvedGround);
 
-    // Solid walkable Fox Den roof dome & interior ceiling clamp:
-    // Jumping onto the den lands solidly on top of the mossy mound — the ONLY way inside is through the south hole entrance!
+    // Solid walkable Fox Den roof dome & interior ceiling clamp
     const denRoofY = sampleFoxDenRoofY(this.position.x, this.position.z);
     let denCeilingY: number | null = null;
     if (denRoofY !== null) {
       const denFloorY = sampleHeight(FOX_DEN_XZ.x, FOX_DEN_XZ.z);
       const interiorCeiling = denFloorY + 3.65;
       if (this.position.y >= interiorCeiling - 0.2) {
-        // Above the interior chamber: solid walkable mossy roof surface (cannot fall through!)
         supportY = Math.max(supportY, denRoofY);
       } else {
-        // Inside the Fox Den chamber: prevent jumping up through the roof from below
         denCeilingY = interiorCeiling - 0.85;
       }
     }
 
-    // Vertical ground & ceiling clamping
+    // Vertical ground & ceiling clamping + cushioned landing impact detection
     this.position.y += this.velocity.y * dt;
     if (denCeilingY !== null && this.position.y > denCeilingY) {
       this.position.y = denCeilingY;
       if (this.velocity.y > 0) this.velocity.y = 0;
     }
+
+    this.wasGrounded = this.isGrounded;
     if (this.position.y <= supportY) {
       this.position.y = supportY;
       this.velocity.y = 0;
@@ -694,7 +568,16 @@ export class FoxController {
       this.isGrounded = false;
     }
 
-    // Track stillness for butterfly nose-landing!
+    // Trigger soft cushioned landing squash spring when touching down!
+    if (!this.wasGrounded && this.isGrounded && prevVelY < -3.0) {
+      const impact = clamp((-prevVelY - 3.0) / 14.0, 0.15, 1.0);
+      this.landingSquashVel -= impact * 2.6;
+    }
+    const squashForce = -this.landingSquash * 135 - this.landingSquashVel * 14.5;
+    this.landingSquashVel += squashForce * dt;
+    this.landingSquash = clamp(this.landingSquash + this.landingSquashVel * dt, -0.22, 0.12);
+
+    // Stillness tracking for butterfly nose-landing
     const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
     if (
       this.isGrounded &&
@@ -710,28 +593,31 @@ export class FoxController {
       this.idleStillTime = 0;
     }
 
-    // Heading & turn rate (plus playful tail-chase spin!)
+    // Heading & smooth turn rate
     let rawTurn = 0;
     if (this.tailChaseTimer > 0) {
-      const spinSpeed = 9.8;
-      this.heading += spinSpeed * dt;
+      this.heading += 9.8 * dt;
       rawTurn = 1.5;
     } else if (horizSpeed > 0.35 && hasMove && !movementLocked) {
       const targetHeading = Math.atan2(this.velocity.x, this.velocity.z);
       let diff = targetHeading - this.heading;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
-      const turnStep = diff * Math.min(1, dt * 10.5);
-      this.heading += turnStep;
+      this.heading += diff * Math.min(1, dt * 10.5);
       rawTurn = diff;
     }
-    this.turnRate = lerp(this.turnRate, clamp(rawTurn, -1.6, 1.6), Math.min(1, dt * 10));
+    this.turnRate = lerp(this.turnRate, clamp(rawTurn, -1.6, 1.6), Math.min(1, dt * 9.5));
 
     this.root.position.copy(this.position);
     this.root.rotation.y = this.heading;
 
-    // 2. Procedural Body, Gait, Rest, Expressive Mini-Animations, Head Look-At & Spring-Tail
-    this.restBlend = lerp(this.restBlend, this.isResting ? 1 : 0, Math.min(1, dt * 5.0));
+    // =========================================================================
+    // 2. ORGANIC PROCEDURAL ANIMATION: SPINE FLEX, KNEES, BREATHING & MICRO-LIFE
+    // =========================================================================
+    this.restBlend = lerp(this.restBlend, this.isResting ? 1 : 0, Math.min(1, dt * 4.5));
+    const movingNow = this.isGrounded && horizSpeed > 0.32 && this.restBlend < 0.25;
+    this.gaitBlend = lerp(this.gaitBlend, movingNow ? clamp(horizSpeed / 4.2, 0.25, 1) : 0, Math.min(1, dt * 9));
+    this.sprintBlend = lerp(this.sprintBlend, this.isSprinting ? 1 : 0, Math.min(1, dt * 7));
 
     const stretchEnv = this.stretchTimer > 0 ? Math.sin((this.stretchTimer / this.stretchDuration) * Math.PI) : 0;
     const shakeEnv = this.shakeTimer > 0 ? Math.sin((this.shakeTimer / this.shakeDuration) * Math.PI) : 0;
@@ -739,7 +625,12 @@ export class FoxController {
     const chaseEnv = this.tailChaseTimer > 0 ? Math.sin((this.tailChaseTimer / this.tailChaseDuration) * Math.PI) : 0;
     const digEnv = this.digTimer > 0 ? Math.sin((this.digTimer / this.digDuration) * Math.PI) : 0;
 
-    // Terrain slope pitch alignment (blending surface normal + forward nose height so snout stays above steep banks)
+    // Subtle organic breathing cycle (slower & deeper when curled up asleep!)
+    const breathSpeed = this.restBlend > 0.5 ? 1.55 : 2.35;
+    const breathWave = Math.sin(time * breathSpeed);
+    const breathLift = breathWave * (this.restBlend > 0.5 ? 0.014 : 0.01);
+
+    // Terrain slope pitch alignment
     const norm = sampleNormal(this.position.x, this.position.z);
     const fwdX = Math.sin(this.heading);
     const fwdZ = Math.cos(this.heading);
@@ -748,53 +639,15 @@ export class FoxController {
     const normalSlope = Math.asin(clamp(-(norm.x * fwdX + norm.z * fwdZ), -0.5, 0.5));
     const slopePitch = this.isGrounded
       ? clamp(Math.min(normalSlope, noseSlope * 0.85), -0.62, 0.45)
-      : clamp(-this.velocity.y * 0.055, -0.45, 0.45);
+      : clamp(-this.velocity.y * 0.052, -0.46, 0.44);
 
     this.currentPitch = lerp(this.currentPitch, slopePitch, Math.min(1, dt * 9));
-    this.currentBank = lerp(this.currentBank, -this.turnRate * (horizSpeed / 10) * 0.35, Math.min(1, dt * 10));
+    this.currentBank = lerp(this.currentBank, -this.turnRate * (horizSpeed / 10) * 0.32, Math.min(1, dt * 9));
 
-    const crouchDrop = this.isChargingPounce ? this.pounceCharge * 0.42 : 0;
-    const restDrop = this.restBlend * 0.34;
-    const stretchDrop = stretchEnv * 0.14;
-    const digDrop = digEnv * 0.15;
-    const chaseHop = chaseEnv * Math.abs(Math.sin(time * 16)) * 0.15;
-    const bounce =
-      this.isGrounded && horizSpeed > 0.5
-        ? Math.abs(Math.sin(this.gaitPhase)) * (this.isSprinting ? 0.14 : 0.07)
-        : 0;
-
-    this.bodyPivot.position.y = bounce + chaseHop - crouchDrop - restDrop - stretchDrop - digDrop;
-    this.bodyPivot.rotation.x =
-      this.currentPitch * (1 - this.restBlend) +
-      (this.isChargingPounce ? 0.18 : 0) +
-      stretchEnv * 0.34 +
-      digEnv * 0.38;
-    this.bodyPivot.rotation.z = this.currentBank * (1 - this.restBlend) + shakeOsc * 0.38 + chaseEnv * 0.22;
-    this.bodyPivot.rotation.y = this.restBlend * 0.32 + chaseEnv * 0.28;
-
-    // Legs & footsteps
-    if (this.digTimer > 0) {
-      // Enthusiastic alternating front-paw scooping!
-      const digWave = Math.sin(time * 28);
-      this.legs.fl.rotation.x = -0.35 + digWave * 0.72;
-      this.legs.fr.rotation.x = -0.35 - digWave * 0.72;
-      this.legs.bl.rotation.x = 0.22;
-      this.legs.br.rotation.x = 0.22;
-    } else if (this.tailChaseTimer > 0) {
-      const s = Math.sin(time * 20) * 0.72;
-      this.legs.fl.rotation.x = s;
-      this.legs.br.rotation.x = s;
-      this.legs.fr.rotation.x = -s;
-      this.legs.bl.rotation.x = -s;
-    } else if (stretchEnv > 0.05) {
-      // Front paws extended forward in a cozy stretch
-      this.legs.fl.rotation.x = -0.78 * stretchEnv;
-      this.legs.fr.rotation.x = -0.78 * stretchEnv;
-      this.legs.bl.rotation.x = 0.28 * stretchEnv;
-      this.legs.br.rotation.x = 0.28 * stretchEnv;
-    } else if (this.isGrounded && horizSpeed > 0.35 && this.restBlend < 0.2) {
-      const freq = this.isSprinting ? 13.5 : 9.2;
-      this.gaitPhase += dt * freq * clamp(horizSpeed / 5.5, 0.6, 1.5);
+    // Advance gait phase & trigger surface-aware footsteps
+    if (movingNow) {
+      const freq = lerp(8.8, 13.8, this.sprintBlend);
+      this.gaitPhase += dt * freq * clamp(horizSpeed / 5.5, 0.55, 1.48);
 
       const stepHalf = Math.floor(this.gaitPhase / Math.PI);
       if (stepHalf !== this.lastStepHalf) {
@@ -802,52 +655,170 @@ export class FoxController {
         const surface = sampleSurfaceType(this.position.x, this.position.z, tideLevel);
         callbacks.onFootstep(surface, this.isSprinting);
       }
-
-      if (this.isSprinting) {
-        const fSwing = Math.sin(this.gaitPhase) * 0.78;
-        const bSwing = Math.sin(this.gaitPhase + Math.PI * 0.85) * 0.82;
-        this.legs.fl.rotation.x = fSwing;
-        this.legs.fr.rotation.x = fSwing * 0.92;
-        this.legs.bl.rotation.x = bSwing;
-        this.legs.br.rotation.x = bSwing * 0.92;
-      } else {
-        const s = Math.sin(this.gaitPhase) * 0.62;
-        this.legs.fl.rotation.x = s;
-        this.legs.br.rotation.x = s;
-        this.legs.fr.rotation.x = -s;
-        this.legs.bl.rotation.x = -s;
-      }
-    } else if (!this.isGrounded) {
-      const airPose = clamp(this.velocity.y * 0.08, -0.5, 0.5);
-      this.legs.fl.rotation.x = lerp(this.legs.fl.rotation.x, -0.55 - airPose * 0.4, dt * 10);
-      this.legs.fr.rotation.x = lerp(this.legs.fr.rotation.x, -0.55 - airPose * 0.4, dt * 10);
-      this.legs.bl.rotation.x = lerp(this.legs.bl.rotation.x, 0.55 + airPose * 0.4, dt * 10);
-      this.legs.br.rotation.x = lerp(this.legs.br.rotation.x, 0.55 + airPose * 0.4, dt * 10);
-    } else {
-      const restLeg = this.restBlend * 1.15;
-      this.legs.fl.rotation.x = lerp(this.legs.fl.rotation.x, -restLeg, dt * 8);
-      this.legs.fr.rotation.x = lerp(this.legs.fr.rotation.x, -restLeg, dt * 8);
-      this.legs.bl.rotation.x = lerp(this.legs.bl.rotation.x, restLeg, dt * 8);
-      this.legs.br.rotation.x = lerp(this.legs.br.rotation.x, restLeg, dt * 8);
     }
 
-    // Head Look-At + Emote Overrides
-    let targetHeadYaw = 0;
-    let targetHeadPitch = Math.sin(time * 1.8) * 0.03;
-    if (this.restBlend > 0.5) {
-      targetHeadYaw = -0.85;
-      targetHeadPitch = 0.28;
+    // Root body height, pitch, banking & landing cushion
+    const crouchDrop = this.isChargingPounce ? this.pounceCharge * 0.42 : 0;
+    const restDrop = this.restBlend * 0.34;
+    const digDrop = digEnv * 0.12;
+    const chaseHop = chaseEnv * Math.abs(Math.sin(time * 16)) * 0.14;
+    const trotBounce = Math.abs(Math.sin(this.gaitPhase)) * lerp(0.055, 0.145, this.sprintBlend) * this.gaitBlend;
+
+    this.rig.bodyPivot.position.y =
+      trotBounce + chaseHop + breathLift + this.landingSquash - crouchDrop - restDrop - digDrop;
+    this.rig.bodyPivot.rotation.x =
+      this.currentPitch * (1 - this.restBlend) +
+      (this.isChargingPounce ? 0.16 : 0) +
+      digEnv * 0.28;
+    this.rig.bodyPivot.rotation.z =
+      this.currentBank * (1 - this.restBlend) + shakeOsc * 0.36 + chaseEnv * 0.2;
+    this.rig.bodyPivot.rotation.y = this.restBlend * 0.22 + chaseEnv * 0.24;
+
+    // -------------------------------------------------------------------------
+    // FLEXIBLE 2-PART SPINE (Chest + Pelvis undulate, curve on turns, curl in sleep!)
+    // -------------------------------------------------------------------------
+    const gallopFlex = Math.sin(this.gaitPhase) * (0.045 + this.sprintBlend * 0.14) * this.gaitBlend;
+    const spineTurnCurve = clamp(this.turnRate * 0.26, -0.34, 0.34) * (1 - this.restBlend);
+    const curlCurve = this.restBlend * 0.48 + chaseEnv * 0.35;
+
+    // Breathing ribcage expansion
+    const breathScale = 1 + breathWave * 0.025 * (1 - this.gaitBlend * 0.6);
+    this.rig.chestGroup.scale.set(breathScale, 1 + breathWave * 0.018, 1);
+
+    // Front chest pitches down during stretch/pounce, arches up & forward during gallop reach
+    this.rig.chestGroup.position.y = 0.56 - stretchEnv * 0.2 + this.landingSquash * 0.35;
+    this.rig.chestGroup.position.z = 0.06 + Math.cos(this.gaitPhase) * this.sprintBlend * 0.055 * this.gaitBlend;
+    this.rig.chestGroup.rotation.x =
+      -gallopFlex +
+      stretchEnv * 0.38 +
+      (this.isChargingPounce ? 0.12 : 0) +
+      (!this.isGrounded ? clamp(-this.velocity.y * 0.025, -0.22, 0.22) : 0);
+    this.rig.chestGroup.rotation.y = spineTurnCurve * 0.55 + curlCurve * 0.52;
+    this.rig.chestGroup.rotation.z = Math.sin(this.gaitPhase) * 0.045 * (1 - this.sprintBlend) * this.gaitBlend;
+
+    // Rear pelvis counters chest pitch during gallop (elastic feline/vulpine arch!) & stays high on stretch!
+    this.rig.pelvisGroup.position.y = 0.55 + stretchEnv * 0.05 + this.landingSquash * 0.25;
+    this.rig.pelvisGroup.position.z = -0.06 - Math.cos(this.gaitPhase) * this.sprintBlend * 0.055 * this.gaitBlend;
+    this.rig.pelvisGroup.rotation.x =
+      gallopFlex * 1.15 -
+      stretchEnv * 0.22 +
+      (!this.isGrounded ? clamp(this.velocity.y * 0.022, -0.2, 0.24) : 0);
+    this.rig.pelvisGroup.rotation.y = -spineTurnCurve * 0.72 - curlCurve * 0.55;
+    this.rig.pelvisGroup.rotation.z = -Math.sin(this.gaitPhase) * 0.05 * (1 - this.sprintBlend) * this.gaitBlend;
+
+    // -------------------------------------------------------------------------
+    // TWO-SEGMENT ARTICULATED LEGS (Natural knee/elbow bend & paw placement)
+    // -------------------------------------------------------------------------
+    const { fl, fr, bl, br } = this.rig.legs;
+
+    if (this.digTimer > 0) {
+      const w = Math.sin(time * 28);
+      this.poseLeg(fl, -0.45 + w * 0.65, 0.35 + Math.max(0, -w) * 0.6, -0.2, dt, 24);
+      this.poseLeg(fr, -0.45 - w * 0.65, 0.35 + Math.max(0, w) * 0.6, -0.2, dt, 24);
+      this.poseLeg(bl, 0.22, -0.32, 0.1, dt, 16);
+      this.poseLeg(br, 0.22, -0.32, 0.1, dt, 16);
     } else if (this.tailChaseTimer > 0) {
-      // Look sharply back toward the fluffy tail!
+      const s = Math.sin(time * 20);
+      this.poseLeg(fl, s * 0.65, Math.max(0, Math.cos(time * 20)) * 0.65, 0, dt, 20);
+      this.poseLeg(br, s * 0.65, -0.25 - Math.max(0, Math.cos(time * 20)) * 0.55, 0, dt, 20);
+      this.poseLeg(fr, -s * 0.65, Math.max(0, -Math.cos(time * 20)) * 0.65, 0, dt, 20);
+      this.poseLeg(bl, -s * 0.65, -0.25 - Math.max(0, -Math.cos(time * 20)) * 0.55, 0, dt, 20);
+    } else if (stretchEnv > 0.05) {
+      // Cozy morning play-bow stretch: front legs stretched straight forward, hind legs tall!
+      this.poseLeg(fl, -1.05 * stretchEnv, 0.12 * stretchEnv, 0.45 * stretchEnv, dt, 14);
+      this.poseLeg(fr, -1.05 * stretchEnv, 0.12 * stretchEnv, 0.45 * stretchEnv, dt, 14);
+      this.poseLeg(bl, 0.18 * stretchEnv, -0.18 * stretchEnv, 0.05, dt, 14);
+      this.poseLeg(br, 0.18 * stretchEnv, -0.18 * stretchEnv, 0.05, dt, 14);
+    } else if (!this.isGrounded) {
+      // Nimble expressive mid-air jump/pounce pose
+      const rising = clamp(this.velocity.y / 10, -1, 1);
+      const frontHip = lerp(-0.35, -0.78, (rising + 1) * 0.5);
+      const frontKnee = lerp(0.18, 0.85, (rising + 1) * 0.5);
+      const backHip = lerp(0.32, 0.82, (rising + 1) * 0.5);
+      const backKnee = lerp(-0.38, -0.68, (rising + 1) * 0.5);
+      this.poseLeg(fl, frontHip, frontKnee, 0.25, dt, 12);
+      this.poseLeg(fr, frontHip * 0.94, frontKnee * 0.94, 0.25, dt, 12);
+      this.poseLeg(bl, backHip, backKnee, -0.2, dt, 12);
+      this.poseLeg(br, backHip * 0.94, backKnee * 0.94, -0.2, dt, 12);
+    } else if (this.gaitBlend > 0.05) {
+      // Smoothly blend between diagonal trot & bounding gallop with organic knee bend!
+      const pFL = this.gaitPhase;
+      const pFR = lerp(this.gaitPhase + Math.PI, this.gaitPhase + 0.35, this.sprintBlend);
+      const pBL = lerp(this.gaitPhase + Math.PI, this.gaitPhase + Math.PI * 0.92, this.sprintBlend);
+      const pBR = lerp(this.gaitPhase, this.gaitPhase + Math.PI * 0.92 + 0.35, this.sprintBlend);
+
+      const ampF = lerp(0.58, 0.86, this.sprintBlend) * this.gaitBlend;
+      const ampB = lerp(0.6, 0.92, this.sprintBlend) * this.gaitBlend;
+      const kneeAmpF = lerp(0.62, 0.96, this.sprintBlend) * this.gaitBlend;
+      const kneeAmpB = lerp(0.48, 0.78, this.sprintBlend) * this.gaitBlend;
+
+      // Front legs bend backward at the wrist/elbow while swinging forward
+      const flKnee = Math.max(0, Math.cos(pFL)) * kneeAmpF + 0.06;
+      const frKnee = Math.max(0, Math.cos(pFR)) * kneeAmpF + 0.06;
+      this.poseLeg(fl, Math.sin(pFL) * ampF, flKnee, -flKnee * 0.35, dt, 22);
+      this.poseLeg(fr, Math.sin(pFR) * ampF, frKnee, -frKnee * 0.35, dt, 22);
+
+      // Hind legs maintain natural slight hock bend & snap back on push-off
+      const blKnee = -0.18 - Math.max(0, -Math.cos(pBL)) * kneeAmpB;
+      const brKnee = -0.18 - Math.max(0, -Math.cos(pBR)) * kneeAmpB;
+      this.poseLeg(bl, Math.sin(pBL) * ampB + 0.08, blKnee, -blKnee * 0.4, dt, 22);
+      this.poseLeg(br, Math.sin(pBR) * ampB + 0.08, brKnee, -brKnee * 0.4, dt, 22);
+    } else {
+      // Relaxed agile idle stance (or neatly tucked paws during curled-up rest & landing squash!)
+      const sqKnee = -this.landingSquash * 2.2 + (this.isChargingPounce ? this.pounceCharge * 1.6 : 0);
+      const restF = this.restBlend;
+      this.poseLeg(
+        fl,
+        lerp(-0.04 - sqKnee * 0.4, -1.18, restF),
+        lerp(0.08 + sqKnee * 0.9, 1.42, restF),
+        lerp(0, -0.35, restF),
+        dt,
+        10,
+      );
+      this.poseLeg(
+        fr,
+        lerp(-0.04 - sqKnee * 0.4, -1.12, restF),
+        lerp(0.08 + sqKnee * 0.9, 1.38, restF),
+        lerp(0, -0.35, restF),
+        dt,
+        10,
+      );
+      this.poseLeg(
+        bl,
+        lerp(0.14 + sqKnee * 0.4, 1.05, restF),
+        lerp(-0.26 - sqKnee * 0.8, -1.35, restF),
+        lerp(0.1, 0.3, restF),
+        dt,
+        10,
+      );
+      this.poseLeg(
+        br,
+        lerp(0.14 + sqKnee * 0.4, 1.0, restF),
+        lerp(-0.26 - sqKnee * 0.8, -1.3, restF),
+        lerp(0.1, 0.3, restF),
+        dt,
+        10,
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // NECK, HEAD LOOK-AT, EYE BLINKS & INDEPENDENT CURIOUS EAR TWITCHES
+    // -------------------------------------------------------------------------
+    let targetHeadYaw = spineTurnCurve * 0.7;
+    let targetHeadPitch = Math.sin(time * 1.7) * 0.035 - gallopFlex * 0.55;
+
+    if (this.restBlend > 0.5) {
+      targetHeadYaw = -0.82;
+      targetHeadPitch = 0.24;
+    } else if (this.tailChaseTimer > 0) {
       targetHeadYaw = 0.92 * chaseEnv;
       targetHeadPitch = 0.14;
     } else if (this.digTimer > 0) {
       targetHeadYaw = Math.sin(time * 18) * 0.16;
-      targetHeadPitch = 0.46;
+      targetHeadPitch = 0.48;
     } else if (stretchEnv > 0.05) {
-      // Cozy yawn-lift during morning stretch
       targetHeadYaw = 0;
-      targetHeadPitch = -0.34 * stretchEnv;
+      targetHeadPitch = -0.44 * stretchEnv;
     } else if (lookTarget) {
       const toTarget = lookTarget.clone().sub(this.position);
       const worldAngle = Math.atan2(toTarget.x, toTarget.z);
@@ -855,66 +826,110 @@ export class FoxController {
       while (relYaw > Math.PI) relYaw -= Math.PI * 2;
       while (relYaw < -Math.PI) relYaw += Math.PI * 2;
       if (Math.abs(relYaw) < 1.35) {
-        targetHeadYaw = clamp(relYaw * 0.72, -0.78, 0.78);
+        targetHeadYaw = clamp(relYaw * 0.74, -0.78, 0.78);
         const flatDist = Math.hypot(toTarget.x, toTarget.z) || 1;
-        targetHeadPitch = clamp(-Math.atan2(toTarget.y - 0.6, flatDist) * 0.55, -0.35, 0.35);
+        targetHeadPitch = clamp(-Math.atan2(toTarget.y - 0.65, flatDist) * 0.55, -0.35, 0.35);
       }
     }
 
     if (this.yipAnimTimer > 0) {
-      targetHeadPitch -= Math.sin((this.yipAnimTimer / 0.32) * Math.PI) * 0.42;
+      targetHeadPitch -= Math.sin((this.yipAnimTimer / 0.34) * Math.PI) * 0.44;
     }
 
     this.headLookYaw = lerp(this.headLookYaw, targetHeadYaw, Math.min(1, dt * 8));
     this.headLookPitch = lerp(this.headLookPitch, targetHeadPitch, Math.min(1, dt * 8));
-    this.headPivot.rotation.y = this.headLookYaw;
-    this.headPivot.rotation.x = this.headLookPitch;
-    this.headPivot.rotation.z = shakeOsc * 0.55;
 
-    // Ears flatten slightly when sprinting, flop during water shake, perk up for yip/scent/stretch
+    // Split head rotation gracefully across neckPivot (40%) and headPivot (60%) for supple organic motion!
+    this.rig.neckPivot.rotation.y = this.headLookYaw * 0.4;
+    this.rig.neckPivot.rotation.x = this.headLookPitch * 0.38 + (this.isSprinting ? 0.12 : 0);
+    this.rig.headPivot.rotation.y = this.headLookYaw * 0.6;
+    this.rig.headPivot.rotation.x = this.headLookPitch * 0.62;
+    this.rig.headPivot.rotation.z = shakeOsc * 0.55 + clamp(-this.headLookYaw * 0.14, -0.14, 0.14);
+
+    // Natural eye blinking (and peaceful closed eyes while curled up resting!)
+    this.blinkCooldown -= dt;
+    if (this.blinkCooldown <= 0 && this.blinkProgress <= 0) {
+      this.blinkProgress = 1;
+      this.blinkCooldown = 2.8 + Math.random() * 3.4;
+    }
+    if (this.blinkProgress > 0) {
+      this.blinkProgress = Math.max(0, this.blinkProgress - dt * 6.8);
+    }
+    const blinkAmt = Math.sin(this.blinkProgress * Math.PI);
+    const closedAmt = Math.max(blinkAmt, this.restBlend * 0.92);
+    const lidRot = lerp(-0.98, 0.22, closedAmt);
+    this.rig.eyelidLeft.rotation.x = lidRot;
+    this.rig.eyelidRight.rotation.x = lidRot;
+
+    // Independent curious ear flicks + reactive sprint/yip ear posture
+    this.earTwitchCooldown -= dt;
+    if (this.earTwitchCooldown <= 0 && !this.isSprinting && this.restBlend < 0.3) {
+      this.earTwitchTimer = 0.28;
+      this.earTwitchSide = Math.random() < 0.5 ? 1 : -1;
+      this.earTwitchCooldown = 2.4 + Math.random() * 3.2;
+    }
+    if (this.earTwitchTimer > 0) this.earTwitchTimer = Math.max(0, this.earTwitchTimer - dt);
+    const twitchAmt = Math.sin((this.earTwitchTimer / 0.28) * Math.PI);
+
     const earBack =
       this.shakeTimer > 0
         ? -0.25 + shakeOsc * 0.35
         : this.isSprinting
-          ? -0.52
+          ? -0.48
           : input.scentHeld || this.yipAnimTimer > 0 || stretchEnv > 0.1
-            ? 0.16
-            : -0.05;
-    this.earLeft.rotation.x = lerp(this.earLeft.rotation.x, earBack, Math.min(1, dt * 10));
-    this.earRight.rotation.x = lerp(this.earRight.rotation.x, earBack, Math.min(1, dt * 10));
+            ? 0.15
+            : -0.04;
 
-    // Multi-segment spring-damper tail physics
-    const stiffness = 62;
-    const damping = 10.5;
+    this.rig.earLeft.rotation.x = lerp(
+      this.rig.earLeft.rotation.x,
+      earBack + (this.earTwitchSide > 0 ? -twitchAmt * 0.26 : 0),
+      Math.min(1, dt * 11),
+    );
+    this.rig.earRight.rotation.x = lerp(
+      this.rig.earRight.rotation.x,
+      earBack + (this.earTwitchSide < 0 ? -twitchAmt * 0.26 : 0),
+      Math.min(1, dt * 11),
+    );
+    this.rig.earLeft.rotation.y = 0.18 + (this.earTwitchSide > 0 ? twitchAmt * 0.38 : 0);
+    this.rig.earRight.rotation.y = -0.18 - (this.earTwitchSide < 0 ? twitchAmt * 0.38 : 0);
+
+    // -------------------------------------------------------------------------
+    // SEAMLESS 5-SEGMENT SPRING-DAMPER PLUMED TAIL
+    // -------------------------------------------------------------------------
+    const stiffness = 56;
+    const damping = 9.5;
     for (let i = 0; i < this.tailBones.length; i++) {
       const bone = this.tailBones[i];
       let targetYaw = 0;
       let targetPitch = 0.08;
 
       if (this.restBlend > 0.35) {
-        targetYaw = -0.54 * this.restBlend;
-        targetPitch = -0.04;
+        // Wrap plush tail smoothly around front paws & snout
+        targetYaw = -0.48 * this.restBlend;
+        targetPitch = i === 0 ? -0.12 : 0.02;
       } else if (this.tailChaseTimer > 0) {
-        // Curve tail inward so the fox chases its own white tip!
-        targetYaw = 0.58 * chaseEnv;
-        targetPitch = 0.12;
+        targetYaw = 0.56 * chaseEnv;
+        targetPitch = 0.1;
       } else if (this.shakeTimer > 0) {
-        targetYaw = Math.sin(time * 42 - i * 0.7) * (0.45 * shakeEnv);
+        targetYaw = Math.sin(time * 42 - i * 0.7) * (0.42 * shakeEnv);
         targetPitch = 0.12;
       } else if (stretchEnv > 0.1) {
-        // Happy high tail wag during morning stretch
         targetYaw = Math.sin(time * 12 - i * 0.5) * 0.24 * stretchEnv;
-        targetPitch = 0.34 * stretchEnv;
+        targetPitch = (i === 0 ? 0.34 : 0.14) * stretchEnv;
       } else {
-        const idleSway = Math.sin(time * 2.4 - i * 0.55) * (0.09 + i * 0.025) * (1 - clamp(horizSpeed / 8, 0, 0.75));
-        targetYaw = -this.turnRate * (0.22 + i * 0.11) + idleSway;
+        const idleSway =
+          Math.sin(time * 2.1 - i * 0.6) * (0.08 + i * 0.025) * (1 - clamp(horizSpeed / 8, 0, 0.72));
+        targetYaw = -this.turnRate * (0.2 + i * 0.1) + idleSway;
 
         if (!this.isGrounded) {
-          targetPitch = clamp(0.24 - this.velocity.y * 0.025, -0.2, 0.42);
+          targetPitch = clamp(0.2 - this.velocity.y * 0.022, -0.22, 0.38);
         } else if (this.isSprinting) {
-          targetPitch = -0.03 + Math.sin(this.gaitPhase - i * 0.4) * 0.04;
+          // Graceful flowing horizontal stream with subtle rhythmic wave
+          targetPitch = (i === 0 ? -0.02 : 0.01) + Math.sin(this.gaitPhase - i * 0.55) * 0.055;
         } else {
-          targetPitch = 0.12 - i * 0.03 + Math.sin(this.gaitPhase - i * 0.45) * 0.035 * clamp(horizSpeed / 5, 0, 1);
+          // Flowing S-curve plume at trot & idle
+          const baseCurve = i === 0 ? -0.08 : i === 1 ? 0.12 : i === 2 ? 0.09 : -0.03;
+          targetPitch = baseCurve + Math.sin(this.gaitPhase - i * 0.55) * 0.045 * this.gaitBlend;
         }
       }
 

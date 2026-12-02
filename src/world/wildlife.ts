@@ -1,6 +1,7 @@
 import * as THREE from 'three';
+import { ArticulatedLeg, buildOrganicFoxRig, OrganicFoxRig } from '../player/foxMesh';
 import { clamp, lerp, mulberry32 } from './noise';
-import { FOX_DEN_ENTRANCE_XZ, FOX_DEN_XZ, getZone, sampleHeight } from './terrain';
+import { FOX_DEN_ENTRANCE_XZ, FOX_DEN_XZ, getZone, sampleHeight, sampleNormal } from './terrain';
 
 export interface WildlifeYipResponse {
   birdsScattered: number;
@@ -15,25 +16,27 @@ export interface WildlifeYipResponse {
 
 interface NpcFoxAgent {
   root: THREE.Group;
-  body: THREE.Group;
-  head: THREE.Group;
-  tail: THREE.Group;
-  legs: THREE.Group[];
+  rig: OrganicFoxRig;
   isBaby: boolean;
   home: THREE.Vector3;
   pos: THREE.Vector3;
   target: THREE.Vector3;
   heading: number;
+  turnRate: number;
+  slopePitch: number;
   speed: number;
   maxWanderRadius: number;
   waitTimer: number;
   gaitPhase: number;
+  gaitBlend: number;
   hopVel: number;
   hopY: number;
   copyHopDelay: number;
   copyHopVel: number;
   excitedTimer: number;
   replyDelay: number;
+  blinkTimer: number;
+  blinkProgress: number;
   curled: number; // 0..1
   inDen: boolean;
   inParade: boolean;
@@ -157,130 +160,13 @@ export class WildlifeSystem {
   }
 
   // ---------------------------------------------------------------------------
-  // 1. OTHER ADULT FOXES & BABY FOX KITS
+  // 1. OTHER ADULT FOXES & BABY FOX KITS (smooth sculpted organic rig!)
   // ---------------------------------------------------------------------------
-  private createStylizedFoxRig(
-    coatHex: string,
-    bellyHex: string,
-    pawHex: string,
-    isBaby: boolean,
-  ): { root: THREE.Group; body: THREE.Group; head: THREE.Group; tail: THREE.Group; legs: THREE.Group[] } {
-    const root = new THREE.Group();
-    const body = new THREE.Group();
-    root.add(body);
-
-    const coatMat = new THREE.MeshStandardMaterial({ color: coatHex, roughness: 0.74, flatShading: true });
-    const whiteMat = new THREE.MeshStandardMaterial({ color: bellyHex, roughness: 0.76, flatShading: true });
-    const darkMat = new THREE.MeshStandardMaterial({ color: pawHex, roughness: 0.82, flatShading: true });
-
-    const s = isBaby ? 0.54 : 0.96;
-    root.scale.setScalar(s);
-
-    // Torso (slightly chubbier/rounder for baby fox kits!)
-    const torso = new THREE.Mesh(
-      new THREE.BoxGeometry(isBaby ? 0.5 : 0.44, isBaby ? 0.42 : 0.36, isBaby ? 0.88 : 1.0),
-      coatMat,
-    );
-    torso.position.set(0, 0.54, 0);
-    torso.castShadow = true;
-    torso.receiveShadow = true;
-    body.add(torso);
-
-    const chest = new THREE.Mesh(new THREE.DodecahedronGeometry(0.26, 0), whiteMat);
-    chest.position.set(0, 0.51, isBaby ? 0.36 : 0.42);
-    chest.scale.set(0.92, 0.9, 0.92);
-    body.add(chest);
-
-    const belly = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.13, isBaby ? 0.7 : 0.82), whiteMat);
-    belly.position.set(0, 0.36, -0.02);
-    body.add(belly);
-
-    // Head (oversized & extra expressive for baby kits!)
-    const head = new THREE.Group();
-    head.position.set(0, 0.74, isBaby ? 0.44 : 0.52);
-    if (isBaby) head.scale.setScalar(1.22);
-    body.add(head);
-
-    const skull = new THREE.Mesh(new THREE.DodecahedronGeometry(0.24, 0), coatMat);
-    skull.scale.set(1.06, 0.92, 1.1);
-    skull.position.set(0, 0.06, 0.08);
-    skull.castShadow = true;
-    head.add(skull);
-
-    const cheekL = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.22, 5), whiteMat);
-    cheekL.rotation.z = -Math.PI * 0.45;
-    cheekL.position.set(0.18, -0.01, 0.07);
-    const cheekR = cheekL.clone();
-    cheekR.rotation.z = Math.PI * 0.45;
-    cheekR.position.x = -0.18;
-    head.add(cheekL, cheekR);
-
-    const snout = new THREE.Mesh(new THREE.ConeGeometry(0.12, isBaby ? 0.28 : 0.36, 6), coatMat);
-    snout.rotation.x = Math.PI / 2;
-    snout.position.set(0, 0.0, isBaby ? 0.28 : 0.33);
-    head.add(snout);
-
-    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.044, 6, 6), darkMat);
-    nose.position.set(0, 0.01, isBaby ? 0.42 : 0.5);
-    head.add(nose);
-
-    const eyeGeo = new THREE.SphereGeometry(isBaby ? 0.044 : 0.036, 6, 6);
-    const eyeL = new THREE.Mesh(eyeGeo, darkMat);
-    eyeL.position.set(0.13, 0.1, 0.2);
-    const eyeR = eyeL.clone();
-    eyeR.position.x = -0.13;
-    head.add(eyeL, eyeR);
-
-    // Perky big ears
-    const earScale = isBaby ? 1.24 : 1.0;
-    for (const side of [-1, 1]) {
-      const ear = new THREE.Group();
-      ear.position.set(side * 0.14, 0.22, 0.03);
-      ear.scale.setScalar(earScale);
-      ear.rotation.z = -side * 0.22;
-      const outer = new THREE.Mesh(new THREE.ConeGeometry(0.095, 0.28, 4), coatMat);
-      outer.position.y = 0.12;
-      const tip = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.1, 4), darkMat);
-      tip.position.y = 0.24;
-      const inner = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.15, 4), whiteMat);
-      inner.position.set(0, 0.1, 0.03);
-      ear.add(outer, tip, inner);
-      head.add(ear);
-    }
-
-    // 4 legs
-    const legs: THREE.Group[] = [];
-    const legCoords = [
-      [0.15, 0.3],
-      [-0.15, 0.3],
-      [0.15, -0.3],
-      [-0.15, -0.3],
-    ];
-    for (const [lx, lz] of legCoords) {
-      const hip = new THREE.Group();
-      hip.position.set(lx, 0.4, lz);
-      const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.052, 0.24, 6), coatMat);
-      upper.position.y = -0.12;
-      const sock = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.04, 0.18, 6), darkMat);
-      sock.position.y = -0.29;
-      hip.add(upper, sock);
-      body.add(hip);
-      legs.push(hip);
-    }
-
-    // Fluffy white-tipped tail
-    const tail = new THREE.Group();
-    tail.position.set(0, 0.56, isBaby ? -0.42 : -0.48);
-    const tBase = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.1, 0.46, 6), coatMat);
-    tBase.rotation.x = -Math.PI / 2;
-    tBase.position.z = -0.22;
-    const tTip = new THREE.Mesh(new THREE.ConeGeometry(0.15, 0.38, 6), whiteMat);
-    tTip.rotation.x = -Math.PI / 2;
-    tTip.position.z = -0.6;
-    tail.add(tBase, tTip);
-    body.add(tail);
-
-    return { root, body, head, tail, legs };
+  private poseNpcLeg(leg: ArticulatedLeg, hipRot: number, kneeRot: number, dt: number, rate = 15): void {
+    const k = Math.min(1, dt * rate);
+    leg.hip.rotation.x = lerp(leg.hip.rotation.x, hipRot, k);
+    leg.knee.rotation.x = lerp(leg.knee.rotation.x, kneeRot, k);
+    leg.paw.rotation.x = lerp(leg.paw.rotation.x, -kneeRot * 0.35, k);
   }
 
   private buildNpcFoxesAndKits(): void {
@@ -310,33 +196,43 @@ export class WildlifeSystem {
     ];
 
     for (const s of specs) {
-      const rig = this.createStylizedFoxRig(s.coat, s.belly, s.paw, s.isBaby);
+      const root = new THREE.Group();
+      root.scale.setScalar(s.isBaby ? 0.56 : 0.96);
+
+      const rig = buildOrganicFoxRig(
+        { coat: s.coat, belly: s.belly, paws: s.paw },
+        { isBaby: s.isBaby, tailSegments: 3 },
+      );
+      root.add(rig.bodyPivot);
+
       const y = sampleHeight(s.x, s.z);
       const home = new THREE.Vector3(s.x, y, s.z);
-      rig.root.position.copy(home);
-      this.group.add(rig.root);
+      root.position.copy(home);
+      this.group.add(root);
 
       this.npcFoxes.push({
-        root: rig.root,
-        body: rig.body,
-        head: rig.head,
-        tail: rig.tail,
-        legs: rig.legs,
+        root,
+        rig,
         isBaby: s.isBaby,
         home,
         pos: home.clone(),
         target: home.clone(),
         heading: Math.random() * Math.PI * 2,
+        turnRate: 0,
+        slopePitch: 0,
         speed: s.isBaby ? 3.8 : 3.2,
         maxWanderRadius: s.radius,
         waitTimer: 1 + Math.random() * 2.5,
         gaitPhase: Math.random() * 6,
+        gaitBlend: 0,
         hopVel: 0,
         hopY: 0,
         copyHopDelay: -1,
         copyHopVel: 0,
         excitedTimer: 0,
         replyDelay: -1,
+        blinkTimer: 1.5 + Math.random() * 4.0,
+        blinkProgress: 0,
         curled: s.inDen ? 0.6 : 0,
         inDen: s.inDen,
         inParade: false,
@@ -1157,6 +1053,7 @@ export class WildlifeSystem {
         }
       }
 
+      let rawTurn = 0;
       if (f.curled < 0.35) {
         const dx = f.target.x - f.pos.x;
         const dz = f.target.z - f.pos.z;
@@ -1172,46 +1069,118 @@ export class WildlifeSystem {
           while (diff > Math.PI) diff -= Math.PI * 2;
           while (diff < -Math.PI) diff += Math.PI * 2;
           f.heading += diff * Math.min(1, dt * 8.5);
+          rawTurn = diff;
         } else if (distToPlayer < 10) {
           const lookHeading = Math.atan2(foxPos.x - f.pos.x, foxPos.z - f.pos.z);
           let diff = lookHeading - f.heading;
           while (diff > Math.PI) diff -= Math.PI * 2;
           while (diff < -Math.PI) diff += Math.PI * 2;
           f.heading += diff * Math.min(1, dt * 4.5);
+          rawTurn = diff * 0.6;
         }
       }
+
+      f.turnRate = lerp(f.turnRate, clamp(rawTurn, -1.4, 1.4), Math.min(1, dt * 8));
+      f.gaitBlend = lerp(f.gaitBlend, moving ? 1 : 0, Math.min(1, dt * 9));
 
       f.pos.y = sampleHeight(f.pos.x, f.pos.z);
       f.root.position.set(f.pos.x, f.pos.y + f.hopY, f.pos.z);
       f.root.rotation.y = f.heading;
 
-      // Procedural trot, wobbly baby parade bounce, tail wag, and curled-up rest
+      // Terrain slope pitch alignment so NPC foxes and kits hug hills organically
+      const n = sampleNormal(f.pos.x, f.pos.z);
+      const targetSlope =
+        f.hopY > 0.06
+          ? clamp(-f.hopVel * 0.055, -0.4, 0.4)
+          : Math.asin(clamp(-(n.x * Math.sin(f.heading) + n.z * Math.cos(f.heading)), -0.45, 0.45));
+      f.slopePitch = lerp(f.slopePitch, targetSlope, Math.min(1, dt * 8));
+
+      // Gentle breathing + flexible 2-part spine + articulated knees + multi-segment plumed tail!
+      const breath = Math.sin(time * (f.curled > 0.5 ? 1.6 : 2.5) + f.home.x);
+      const fastBound = f.inParade && moveSpeed > 6.5 ? 1 : 0;
+
       if (moving) {
-        const gaitRate = f.isBaby ? clamp(moveSpeed * 2.6, 12, 22) : 9.5;
+        const gaitRate = f.isBaby ? clamp(moveSpeed * 2.35, 11.5, 20) : 9.2;
         f.gaitPhase += dt * gaitRate;
-        const swing = Math.sin(f.gaitPhase) * 0.66;
-        f.legs[0].rotation.x = swing;
-        f.legs[3].rotation.x = swing;
-        f.legs[1].rotation.x = -swing;
-        f.legs[2].rotation.x = -swing;
-        f.body.position.y = Math.abs(Math.sin(f.gaitPhase)) * (f.isBaby ? 0.11 : 0.08);
-        f.body.rotation.z = f.isBaby ? Math.sin(f.gaitPhase) * 0.09 : 0;
-      } else {
-        const restLeg = f.curled * 1.1;
-        f.legs[0].rotation.x = lerp(f.legs[0].rotation.x, -restLeg, dt * 8);
-        f.legs[1].rotation.x = lerp(f.legs[1].rotation.x, -restLeg, dt * 8);
-        f.legs[2].rotation.x = lerp(f.legs[2].rotation.x, restLeg, dt * 8);
-        f.legs[3].rotation.x = lerp(f.legs[3].rotation.x, restLeg, dt * 8);
-        f.body.position.y = -f.curled * 0.3;
-        f.body.rotation.z = lerp(f.body.rotation.z, 0, dt * 8);
       }
 
-      // Expressive tail wag (extra lively when parading or excited!)
-      const wagSpeed = f.inParade || f.excitedTimer > 0 || distToPlayer < 8 ? 10.5 : 2.6;
-      const wagAmp = f.inParade || f.excitedTimer > 0 || distToPlayer < 8 ? 0.48 : 0.14;
-      f.tail.rotation.y = f.curled > 0.4 ? -0.95 * f.curled : Math.sin(time * wagSpeed + f.gaitPhase) * wagAmp;
-      f.tail.rotation.x = f.inParade || f.excitedTimer > 0 ? 0.34 : 0.12;
-      f.head.rotation.y = f.curled > 0.4 ? -0.75 * f.curled : Math.sin(time * 1.6 + f.home.x) * 0.14;
+      const bounce = Math.abs(Math.sin(f.gaitPhase)) * (f.isBaby ? 0.1 : 0.07) * f.gaitBlend;
+      const spineArch = Math.sin(f.gaitPhase) * (0.06 + fastBound * 0.12) * f.gaitBlend;
+      const spineCurve = clamp(f.turnRate * 0.24, -0.32, 0.32) * (1 - f.curled);
+      const curlCurve = f.curled * 0.48;
+
+      f.rig.bodyPivot.position.y = bounce + breath * 0.01 - f.curled * 0.32;
+      f.rig.bodyPivot.rotation.x = f.slopePitch * (1 - f.curled);
+      f.rig.bodyPivot.rotation.z =
+        (f.isBaby ? Math.sin(f.gaitPhase) * 0.08 * f.gaitBlend : 0) - f.turnRate * 0.18 * f.gaitBlend;
+
+      // Flexible chest & pelvis
+      f.rig.chestGroup.scale.set(1 + breath * 0.024, 1 + breath * 0.018, 1);
+      f.rig.chestGroup.rotation.x = -spineArch;
+      f.rig.chestGroup.rotation.y = spineCurve * 0.55 + curlCurve * 0.52;
+      f.rig.pelvisGroup.rotation.x = spineArch * 1.1;
+      f.rig.pelvisGroup.rotation.y = -spineCurve * 0.65 - curlCurve * 0.55;
+
+      // Articulated 2-segment legs (hip + bending knee + paw)
+      const { fl, fr, bl, br } = f.rig.legs;
+      if (f.hopY > 0.12) {
+        this.poseNpcLeg(fl, -0.68, 0.72, dt, 14);
+        this.poseNpcLeg(fr, -0.64, 0.68, dt, 14);
+        this.poseNpcLeg(bl, 0.72, -0.58, dt, 14);
+        this.poseNpcLeg(br, 0.68, -0.54, dt, 14);
+      } else if (f.gaitBlend > 0.08) {
+        const pFL = f.gaitPhase;
+        const pFR = fastBound ? f.gaitPhase + 0.35 : f.gaitPhase + Math.PI;
+        const pBL = fastBound ? f.gaitPhase + Math.PI * 0.9 : f.gaitPhase + Math.PI;
+        const pBR = fastBound ? f.gaitPhase + Math.PI * 0.9 + 0.35 : f.gaitPhase;
+        const amp = (f.isBaby ? 0.68 : 0.58) * f.gaitBlend;
+
+        this.poseNpcLeg(fl, Math.sin(pFL) * amp, Math.max(0, Math.cos(pFL)) * 0.72 * f.gaitBlend + 0.06, dt, 20);
+        this.poseNpcLeg(fr, Math.sin(pFR) * amp, Math.max(0, Math.cos(pFR)) * 0.72 * f.gaitBlend + 0.06, dt, 20);
+        this.poseNpcLeg(bl, Math.sin(pBL) * amp + 0.08, -0.18 - Math.max(0, -Math.cos(pBL)) * 0.52 * f.gaitBlend, dt, 20);
+        this.poseNpcLeg(br, Math.sin(pBR) * amp + 0.08, -0.18 - Math.max(0, -Math.cos(pBR)) * 0.52 * f.gaitBlend, dt, 20);
+      } else {
+        const c = f.curled;
+        this.poseNpcLeg(fl, lerp(-0.04, -1.16, c), lerp(0.08, 1.38, c), dt, 9);
+        this.poseNpcLeg(fr, lerp(-0.04, -1.1, c), lerp(0.08, 1.34, c), dt, 9);
+        this.poseNpcLeg(bl, lerp(0.14, 1.02, c), lerp(-0.24, -1.3, c), dt, 9);
+        this.poseNpcLeg(br, lerp(0.14, 0.98, c), lerp(-0.24, -1.26, c), dt, 9);
+      }
+
+      // Expressive head + blinking eyelids
+      const headYaw = f.curled > 0.4 ? -0.78 * f.curled : spineCurve * 0.65 + Math.sin(time * 1.6 + f.home.x) * 0.14;
+      f.rig.neckPivot.rotation.y = headYaw * 0.4;
+      f.rig.headPivot.rotation.y = headYaw * 0.6;
+      f.rig.headPivot.rotation.x = f.curled > 0.4 ? 0.22 : -spineArch * 0.5;
+
+      f.blinkTimer -= dt;
+      if (f.blinkTimer <= 0 && f.blinkProgress <= 0) {
+        f.blinkProgress = 1;
+        f.blinkTimer = 2.6 + Math.random() * 4.2;
+      }
+      if (f.blinkProgress > 0) f.blinkProgress = Math.max(0, f.blinkProgress - dt * 6.5);
+      const lidClose = Math.max(Math.sin(f.blinkProgress * Math.PI), f.curled * 0.92);
+      const lidRot = lerp(-0.98, 0.22, lidClose);
+      f.rig.eyelidLeft.rotation.x = lidRot;
+      f.rig.eyelidRight.rotation.x = lidRot;
+
+      // Flowing multi-segment plumed tail wave!
+      const wagSpeed = f.inParade || f.excitedTimer > 0 || distToPlayer < 8 ? 9.5 : 2.4;
+      const wagAmp = f.inParade || f.excitedTimer > 0 || distToPlayer < 8 ? 0.34 : 0.12;
+      for (let ti = 0; ti < f.rig.tailPivots.length; ti++) {
+        const tp = f.rig.tailPivots[ti];
+        if (f.curled > 0.4) {
+          tp.rotation.y = lerp(tp.rotation.y, -0.68 * f.curled, dt * 6);
+          tp.rotation.x = lerp(tp.rotation.x, ti === 0 ? -0.1 : 0.04, dt * 6);
+        } else {
+          const waveYaw = Math.sin(time * wagSpeed - ti * 0.75 + f.home.x) * (wagAmp + ti * 0.06) - f.turnRate * 0.2;
+          const wavePitch =
+            (f.inParade || f.excitedTimer > 0 ? 0.22 : ti === 0 ? -0.06 : 0.1) +
+            Math.sin(f.gaitPhase - ti * 0.6) * 0.06 * f.gaitBlend;
+          tp.rotation.y = lerp(tp.rotation.y, waveYaw, dt * 10);
+          tp.rotation.x = lerp(tp.rotation.x, wavePitch, dt * 10);
+        }
+      }
     }
 
     // 2. Update Squirrels
